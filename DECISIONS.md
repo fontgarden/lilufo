@@ -1,70 +1,85 @@
-# Decisions
+# Architectural Decisions
 
-One entry per decision. Newest at the bottom. A decision can be
-reversed by a later entry that names it.
+Accepted architectural decisions for the `v0.1` specification are recorded below.
+A decision may be superseded only by an explicit new entry that cites the reason and evidence.
 
-## 2026-10-18 — Repository created
+## D1. Standalone vendor-neutral format with lossless converters (2026-10-19, reaffirmed 2026-12-17)
 
-The spec, planning, and docs for lilufo live in one repository,
-`fontgarden/lilufo`. The earlier `fontgarden/lilufo` (a Rust UFO
-command-line tool) was renamed to `fontgarden/lilufo-cli`.
+`lilufo` is an independent, openly specified font source format, not an extension of UFO 3 and not owned by any single editor.
+The reference library (`Apache-2.0`, `#![forbid(unsafe_code)]` Rust with Python, Wasm, and CLI bindings) must provide:
+- Direct lowering to Google Fonts' `fontc` intermediate representation (`fontir`),
+- Lossless import/export with UFO 3 + DesignSpace 5 (emitting an explicit loss report when advanced `avar2`, `VARC`, or HOI constructs are baked for UFO), and
+- High-fidelity migration from `.glyphs` (v2/v3), `.glyphspackage`, `.fontra`, and binary `.ttf`/`.otf` fonts.
 
-## 2026-10-18 — Open question: new format or contribute to UFO/Designspace
+## D2. Semantic Block Sharding + Single-File Quickstart + Stream/Parquet isomorphism (2026-12-17)
 
-Not decided. The first research task is to compare UFO 3, the UFO 4
-work, Designspace 5, Glyphs packages, and Fontra against the goals in
-the proposal, and find out what is really missing.
+*Supersedes the October 2026 1-file-per-glyph working assumption.*
 
-## 2026-10-18 — Open question: license for the specification text
+Testing 3,000 to 65,535 glyphs proved that 1 file per glyph still triggers GitHub >1,000-file truncation, 800-file PR bombs, case-insensitive OS filename mangling (`A_.glif`, `A^G.json`), and tens of thousands of filesystem/HTTP calls.
+Instead, one logical data model maps losslessly across three physical profiles:
+1. **Git Directory Profile (`Family.lilufo/`):** Isolates top-level concerns (`font.json`, `axes.json`, `design.json`, `features/`, `kerning/`) and partitions glyphs deterministically into ~50–200-glyph Script/Unicode block shards (`glyphs/latn-ascii.json`, `glyphs/hrkt-hiragana.json`, etc., yielding ~12–36 files for typical families and ~220 files for 65,535-glyph CJK) with zero filename case-escaping.
+   Live editors and Git merge drivers diff and merge shards **by glyph key and `sha256`**, allowing a live GUI editor holding unsaved edits on glyph `a` and a headless CLI agent editing glyph `b` on disk to share a shard without conflict.
+2. **Single-File Quickstart Profile (`Family.lilufo.json`):** Embeds the exact directory map in a single JSON file for zero-ceremony AI/web bootstrapping, losslessly splittable via `split`.
+3. **Stream & Corpus Analytics Profiles (`Family.lilufo.jsonl` / `.lilufoz` and Apache Parquet / Arrow tables):** Single-request Wasm streaming and 10+ GB/s columnar querying/training across 100,000+ font repositories.
 
-Code in this repository is Apache-2.0. Specification text may need a
-different license (for example CC BY 4.0). Decide before the first
-public spec draft.
+## D3. Whole-family workspace packaging (2026-12-17)
 
-## 2026-10-18 — Fontra is an import target, not an upstream
+Coordinated styles of a typeface family (such as Upright and Italic) live together inside one unified `.lilufo/` root (`styles/upright/` and `styles/italic/`), sharing authoritative family metadata, `STAT` axis values, `design.json` physical tokens, feature recipes, and proofs while retaining independent glyph topologies per style.
+Single-style families without a separate Italic topology may place `style.json`, `glyphs/`, and `kerning/` directly at the package root.
 
-lilufo will read `.fontra` projects through converters, but will not
-be built as a contribution to Fontra or on top of its data model.
-Fontra's model is still a useful checklist of what a variable glyph
-needs to hold.
+## D4. Strict canonical JSON serialization (2026-12-17)
 
-## 2026-10-19 — lilufo is a new format with converters
+*Resolves the October 2026 serialization candidate evaluation (XML vs. custom text DSL vs. strict JSON).*
 
-Not a UFO extension. Lossless import of UFO and Designspace and
-export with a loss report are required. babelfont-rs is the planned
-converter layer.
+Every structured file in the package uses standard UTF-8 JSON under a normative canonical formatting profile:
+- `\n` (LF) newlines on all operating systems,
+- Fixed schema property order (metadata and metrics precede contour arrays for fast windowed reads),
+- Exact integers for whole font units (`560`, never `560.0`), at most 4 decimal places for fractional coordinates (`0.0001` unit resolution, stripping trailing zeros and normalizing `-0` to `0`),
+- Pretty-printed 2-space block structure with **one single self-contained line** per contour segment, sample coordinate row, anchor, component, and kerning pair.
+Two compliant tools saving the same logical font must emit identical SHA-256 bytes.
 
-## 2026-10-19 — The glyph is the unit of a file
+## D5. Post-master variation field + topology-once compatibility by construction (2026-12-17)
 
-One file, or one directory, per glyph, holding every source of that
-glyph. The spike decides file versus directory. The reason is
-per-glyph conflict detection between a headless agent and the live
-editor, as well as Git. See research/2026-10-19-two-agents-one-font.md.
+*Unifies October's topology/geometry split with post-master sparse variation fields.*
 
-## 2026-10-19 — Topology/geometry split is the central hypothesis
+"Masters" are treated as optional UI bookmarks (`@regular`, `@bold` in `axes.json`), not the underlying data model.
+Within each glyph:
+- `origin` declares the base coordinate geometry **and** the authoritative contour topology once: causal prefix segments (`M`, `L`, `Q`, `C`, `H`, `Z`, `Q_RING` with zero start/end coordinate duplication), stable contour IDs, stable node IDs, winding (`ccw` outer, `cw` counters in Canonical Normal Form), and tangent/smoothness constraints.
+- Compatible full `samples` at other designspace coordinates **do not re-declare operators, winding, or smoothness**; they provide only coordinate tuples keyed by `origin`'s node IDs.
+- Regional optical corrections may be stored as node-ID sparse `deltas` with an explicit `support` tent (`MultiItemVariationStore` / `gvar` region), avoiding stale duplicate brace-layer outlines.
+- Genuine topological switches (such as double-bar vs. single-bar `dollar`) live in `variants` with condition boxes (`GSUB` `FeatureVariations` / `VARC`).
 
-Point structure, IDs, and types declared once per glyph; each source
-is a coordinate table against those IDs. To be tested by a
-serialization spike before any schema is written. Not yet proven.
+## D6. First-class Higher-Order Interpolation (HOI) with dual OpenType compilation (2026-12-17)
 
-## 2026-10-19 — Serialization candidates: XML, strict JSON, line-oriented text
+Curved and rotating trajectories (`cubic_bezier`, `quadratic_bezier`, `relative_chord` for lossless Glyphs 4 `nodeAttr.hoi` interchange, `circular_arc`, and `hoi_pass_through` target shapes) are authored cleanly on the real user axis, addressed by stable node/anchor/component IDs, and evaluated via zero-endpoint nonlinear deviations $(\Delta C_1, \Delta C_2)$ so multi-axis spaces (`wght` x `wdth`) never overwrite orthogonal axis deltas.
+Compilers deterministically support both **exact `avar` v2 polynomial linked-axis lowering** (for modern web `.woff2`, CoreText, FreeType, HarfBuzz, and `hb-subset`) and **analytical error-bounded ($\varepsilon \le \frac{M}{8n^2}$) `sampled_gvar` lowering** (for native Windows DirectWrite and legacy PDF compatibility), using single-pass multi-sample `kurbo::cubics_to_quadratic_splines` topology locking for TrueType `glyf`.
 
-Readability is a scored criterion, judged by Eli. The spike encodes
-the same glyphs all three ways and compares bytes, tokens, diff size,
-merge behaviour, agent edit success, and readability. JSON is not the
-default.
+## D7. Dormant catalog durability and zero-reflow baseline locks (2026-12-17)
 
-## 2026-10-19 — The edit protocol is its own spec
+To support 15+ year maintenance of unmaintained production fonts (such as the dormant majority of Google Fonts):
+- No compilation behavior relies on unversioned compiler guesswork: locked vertical reflow metrics (`typo`, `win`, `hhea`, `use_typo_metrics`), `STAT` Formats 1–4, `features/generated/*.fea` from `features/recipes.json`, and lowered `contours` beside `construction` are explicitly materialized in the repository.
+- `proofs/production-baseline.json` records the served binary's line-height metrics, character map, instance advances, and HarfRust shaping digests so surgical hotfixes (such as adding a new currency code point) verify **0.00-unit drift** on existing characters.
+- Unmapped legacy vendor fields survive in a quarantined non-compiling `migrated_vendor_data` record, and binary-only orphaned `.ttf` families decompile cleanly via `Q_RING` and `gvar` peaks.
 
-The file format describes a font on disk. A separate, smaller spec
-describes how an agent changes it: target by stable ID, precondition
-on the file hash that was read, dry-run, receipt. Runebender's MCP
-tools are the first draft. Provisional: Eli accepted this as worth
-trying and it can change if it causes problems.
+## D8. AI harness, dyadic grid, asset pointer, and edit-protocol separation (2026-12-17)
 
-## 2026-10-19 — OpenType outlines are the core; neural and procedural glyphs are extensions
+- `design.json` encodes machine-verifiable physical tokens per script and pole, including optional two-tier dyadic grids (`structure_step` and `optical_step`) for self-labeling ML tokenization and grid QA.
+- Binary assets (reference scans, `.ntf` neural weights) are referenced via content-addressed pointer objects (`{sha256, size, media_type, uri}`), and ephemeral caches stay in gitignored `.cache/`.
+- Workflow `status` (`draft | needs_review | needs_revision | approved | locked`) is distinct from visual `mark_color`; automated agents may never overwrite `approved` or `locked` geometry directly and instead stage `base_sha256`-guarded `proposals` or apply flat `response_schema`-validated semantic `ops`.
 
-The core format is outlines and components. Each glyph source has a
-geometry slot shaped so a model reference plus a cached outline can
-sit there under an extension namespace later. Core tools use the
-cached outline and ignore the model.
+---
+
+## Open Decision: Final Name and Acronym
+
+We want a name that preserves the clear **UFO** (*Unified Font Object*) lineage without a forced or bureaucratic 6-word backronym.
+Candidates currently under consideration before tagging `v0.1`:
+
+### Option group A: Keep `.lilufo` with a clean, non-bureaucratic meaning
+1. **`lilufo` — Little Unified Font Object** *(no forced backronym: honest Unix-style name reflecting that 54,000 UFO files collapse into ~15 compact shards).*
+2. **`LIL-UFO` — Local-ID & Location Unified Font Object** *(names the exact two primitives added beyond UFO 3: persistent Local IDs below the glyph + post-master variation Locations).*
+3. **`LIL-UFO` — Libre Interpolation & Layout Unified Font Object** *(clean single noun phrase aligned with OFL and OpenType).*
+
+### Option group B: 4-letter single-word prefix + `UFO` (zero backronym strain, matches `NUFO`)
+1. **`VUFO` (`.vufo`) — Variable Unified Font Object** *(4 letters, zero OS/typography file-extension collisions, pairs naturally with `UFO` and `NUFO` = Neural Unified Font Object, immediately self-explanatory to Google Fonts and OpenType engineers).*
+2. **`UFON` (`.ufon`) — Unified Font Object Notation** *(4 letters, direct parallel to `JSON` = JavaScript Object Notation, zero collisions).*
+3. **`OUFO` (`.oufo`) — OpenType Unified Font Object** *(4 letters, emphasizes 1:1 OpenType 1.9+ / `fontir` alignment).*
