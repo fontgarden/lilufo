@@ -1,0 +1,273 @@
+{
+  "axes": {
+    "axes": [
+      {
+        "default": 400,
+        "hidden": false,
+        "kind": "continuous",
+        "max": 700,
+        "min": 400,
+        "name": "Weight",
+        "tag": "wght"
+      },
+      {
+        "default": 14,
+        "hidden": false,
+        "kind": "continuous",
+        "max": 72,
+        "min": 8,
+        "name": "Optical Size",
+        "tag": "opsz"
+      },
+      {
+        "default": 0,
+        "hidden": false,
+        "kind": "continuous",
+        "max": 90,
+        "min": 0,
+        "name": "Rotation",
+        "tag": "ROT1"
+      }
+    ],
+    "bookmarks": {
+      "bold": {
+        "at": {"ROT1": 0, "opsz": 14, "wght": 700},
+        "coverage": "full"
+      },
+      "regular": {
+        "at": {"ROT1": 0, "opsz": 14, "wght": 400},
+        "coverage": "full"
+      },
+      "rotated": {
+        "at": {"ROT1": 90, "opsz": 14, "wght": 400},
+        "coverage": "sparse"
+      }
+    },
+    "instances": [
+      {"at": "@regular", "name": "Regular"},
+      {"at": "@bold", "name": "Bold"}
+    ]
+  },
+  "design": {
+    "continuity_default": "g2",
+    "format_version": "0.1",
+    "grid": {"allow_off_grid_handles": false, "optical_step": 2, "structure_step": 8},
+    "provenance": "authored",
+    "scripts": {
+      "latn": {
+        "controls": ["o"],
+        "stems": {
+          "@bold": {"h_stem": [120, 6], "v_stem": [152, 6]},
+          "@regular": {"h_stem": [76, 4], "v_stem": [88, 4]}
+        },
+        "zones": {
+          "baseline": {"overshoot": -12, "y": 0},
+          "x_height": {"overshoot": 12, "y": 528}
+        }
+      }
+    }
+  },
+  "font": {
+    "compile_policy": {
+      "hoi_compile": "dual",
+      "hoi_max_error_units": 0.25,
+      "max_component_depth": 1,
+      "outline_format": "glyf_quad",
+      "varc_mode": "native"
+    },
+    "family_name": "Kinetic HOI Demo",
+    "format": "lilufo",
+    "format_version": "0.1",
+    "license": {"copyright": "Copyright 2026 The lilufo Authors", "spdx": "OFL-1.1"},
+    "upm": 1024,
+    "version": [1, 0]
+  },
+  "glyphs": {
+    "circle": {
+      "category": "symbol",
+      "export": true,
+      "note": "Demonstrates TrueType zero-on-curve implied-midpoint quadratic loop (Q_RING).",
+      "origin": {
+        "at": "@regular",
+        "contours": [
+          {
+            "id": "outer",
+            "role": "outer",
+            "segments": [
+              ["Q_RING", "ring0", [[560, 80], [560, 560], [80, 560], [80, 80]]]
+            ],
+            "winding": "ccw"
+          }
+        ],
+        "sha256": "5790425301fcd447",
+        "width": 640
+      },
+      "script": "zyyy",
+      "status": "approved",
+      "unicodes": ["U+25CB"]
+    },
+    "o": {
+      "category": "letter",
+      "export": true,
+      "origin": {
+        "anchors": {"bottom": [288, -12], "top": [288, 540]},
+        "at": "@regular",
+        "contours": [
+          {
+            "id": "outer",
+            "role": "outer",
+            "segments": [
+              ["M", "bottom", [288, -12], {"smooth": "g2", "tangent": "h"}],
+              ["C", "right", [452, -12], [536, 104], [536, 264], {"smooth": "g2", "tangent": "v"}],
+              ["C", "top", [536, 424], [452, 540], [288, 540], {"smooth": "g2", "tangent": "h"}],
+              ["C", "left", [124, 540], [40, 424], [40, 264], {"smooth": "g2", "tangent": "v"}],
+              ["Z", [40, 104], [124, -12]]
+            ],
+            "winding": "ccw"
+          },
+          {
+            "id": "counter",
+            "parent": "outer",
+            "role": "counter",
+            "segments": [
+              ["M", "in_bottom", [288, 64], {"smooth": "g2", "tangent": "h"}],
+              ["C", "in_left", [176, 64], [128, 148], [128, 264], {"smooth": "g2", "tangent": "v"}],
+              ["C", "in_top", [128, 380], [176, 464], [288, 464], {"smooth": "g2", "tangent": "h"}],
+              ["C", "in_right", [400, 464], [448, 380], [448, 264], {"smooth": "g2", "tangent": "v"}],
+              ["Z", [448, 148], [400, 64]]
+            ],
+            "winding": "cw"
+          }
+        ],
+        "sha256": "63a1045a647b0504",
+        "width": 576
+      },
+      "samples": [
+        {
+          "anchors": {"bottom": [304, -12], "top": [304, 540]},
+          "at": "@bold",
+          "contours": {
+            "counter": {
+              "Z": [[424, 172], [388, 108]],
+              "in_bottom": [[304, 108]],
+              "in_left": [[220, 108], [184, 172], [184, 264]],
+              "in_right": [[388, 420], [424, 356], [424, 264]],
+              "in_top": [[184, 356], [220, 420], [304, 420]]
+            },
+            "outer": {
+              "Z": [[32, 104], [124, -12]],
+              "bottom": [[304, -12]],
+              "left": [[124, 540], [32, 424], [32, 264]],
+              "right": [[484, -12], [576, 104], [576, 264]],
+              "top": [[576, 424], [484, 540], [304, 540]]
+            }
+          },
+          "id": "bold",
+          "sha256": "73e2f84c4efaec15",
+          "width": 608
+        },
+        {
+          "at": {"ROT1": 0, "opsz": 8, "wght": 700},
+          "deltas": {
+            "nodes": {"counter.in_left": [-12, 0], "counter.in_right": [12, 0]},
+            "width": 16
+          },
+          "id": "micro_counter_open",
+          "sha256": "57b04ead2fd1298e",
+          "support": {"opsz": [8, 8, 14], "wght": [500, 700, 700]}
+        }
+      ],
+      "script": "latn",
+      "status": "approved",
+      "trajectories": [
+        {
+          "axis": "wght",
+          "curve": {
+            "controls": {
+              "outer.left": [[0.33, -12], [0.67, -10]],
+              "outer.right": [[0.33, 12], [0.67, 10]]
+            },
+            "kind": "cubic_bezier"
+          },
+          "frame": "chord",
+          "handle_policy": "follow_node",
+          "id": "bowl_swing",
+          "span": ["@regular", "@bold"],
+          "timing": "ease_in_out"
+        }
+      ],
+      "unicodes": ["U+006F"]
+    },
+    "plus": {
+      "category": "symbol",
+      "export": true,
+      "note": "Demonstrates circular_arc HOI rotation around [320, 320] with zero midpoint shrinkage.",
+      "origin": {
+        "at": "@regular",
+        "contours": [
+          {
+            "id": "bar",
+            "role": "outer",
+            "segments": [
+              ["M", "bl", [280, 80]],
+              ["L", "br", [360, 80]],
+              ["L", "tr", [360, 560]],
+              ["L", "tl", [280, 560]],
+              ["Z"]
+            ],
+            "winding": "ccw"
+          }
+        ],
+        "sha256": "c9af3370f8fdc95c",
+        "width": 640
+      },
+      "samples": [
+        {
+          "at": "@rotated",
+          "contours": {
+            "bar": {
+              "bl": [[560, 280]],
+              "br": [[560, 360]],
+              "tl": [[80, 280]],
+              "tr": [[80, 360]]
+            }
+          },
+          "id": "rotated_90",
+          "sha256": "03af9f46c8f946b9",
+          "width": 640
+        }
+      ],
+      "script": "zyyy",
+      "status": "approved",
+      "trajectories": [
+        {
+          "axis": "ROT1",
+          "curve": {"center": [320, 320], "direction": "ccw", "kind": "circular_arc"},
+          "frame": "world",
+          "handle_policy": "rotate_with_tangent",
+          "id": "bar_arc_rotate",
+          "span": ["@regular", "@rotated"],
+          "targets": ["bar.*"],
+          "timing": "linear"
+        }
+      ],
+      "unicodes": ["U+002B"]
+    }
+  },
+  "style": {
+    "italic_angle": 0,
+    "name": "Upright",
+    "vertical_metrics": {
+      "hhea_ascender": 816,
+      "hhea_descender": -208,
+      "hhea_line_gap": 0,
+      "locked": true,
+      "typo_ascender": 816,
+      "typo_descender": -208,
+      "typo_line_gap": 0,
+      "use_typo_metrics": true,
+      "win_ascent": 1024,
+      "win_descent": 256
+    }
+  }
+}

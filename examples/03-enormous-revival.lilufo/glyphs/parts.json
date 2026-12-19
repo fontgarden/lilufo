@@ -1,0 +1,60 @@
+{
+  "format_shard": "glyphs",
+  "glyphs": {
+    "_part.serif_foot": {
+      "category": "part",
+      "export": false,
+      "local_axes": [
+        {
+          "default": 42,
+          "hidden": true,
+          "kind": "continuous",
+          "max": 64,
+          "min": 24,
+          "name": "Serif Length",
+          "tag": "SRFL"
+        }
+      ],
+      "note": "Shared G2 symmetric bracketed foot serif instantiated via VARC across vertical stems.",
+      "origin": {
+        "at": "@display_72pt",
+        "contours": [
+          {
+            "id": "bracket",
+            "role": "outer",
+            "segments": [
+              ["M", "foot_l", [-42, 0]],
+              ["L", "foot_r", [126, 0]],
+              ["L", "lip_r", [126, 14]],
+              ["C", "stem_r", [102, 14], [84, 28], [84, 54], {"smooth": "g2", "tangent": "v"}],
+              ["L", "stem_l", [0, 54]],
+              ["C", "lip_l", [0, 28], [-18, 14], [-42, 14], {"smooth": "g2", "tangent": "h"}],
+              ["Z"]
+            ],
+            "winding": "ccw"
+          }
+        ],
+        "sha256": "205e21dad78992ae",
+        "width": 0
+      },
+      "samples": [
+        {
+          "at": "@title_60pt",
+          "contours": {
+            "bracket": {
+              "foot_l": [[-44, 0]],
+              "foot_r": [[130, 0]],
+              "lip_l": [[0, 32], [-18, 18], [-44, 18]],
+              "lip_r": [[130, 18]],
+              "stem_l": [[0, 56]],
+              "stem_r": [[104, 18], [86, 32], [86, 56]]
+            }
+          },
+          "id": "title_60pt",
+          "sha256": "c0aed18ad5d59092"
+        }
+      ],
+      "status": "approved"
+    }
+  }
+}

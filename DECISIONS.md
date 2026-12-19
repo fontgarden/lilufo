@@ -73,3 +73,11 @@ The format name is **`lilufo`** (`.lilufo` directory package, `.lilufo.json` sin
 
 - **Plain deterministic core:** No language model or AI runtime is ever required to open, edit, validate, or compile a `.lilufo` font.
 - **Model-paradigm durability:** Although the text serialization is explicitly optimized for today's causal language models and coding harnesses (causal prefix contours, zero-duplication `"Z"`, progressive layout, unique line anchors), the underlying logical invariants (Canonical Contour Normal Form, stable cross-sample node correspondence, 1:1 Apache Parquet / Arrow columnar tensors, SPDX license lineage, RLVR verifiers, and representation-independent `construction` / `neural` slots) are model-agnostic and remain directly usable if future non-LLM AI architectures replace autoregressive transformers.
+
+## D10. Calibrated Specimen Evidence for High-Craft Image-to-OpenType Workflows (Accepted 2026-12-19)
+
+To lift AI image-to-font workflows (from public-domain historical scans or Google image models such as Nano Banana / Imagen) from wobbly auto-traces to professional type-design quality, `lilufo` adds an optional first-class **`specimens.json`** file and per-glyph **`evidence`** array:
+
+- Specimen sheets are referenced by content-addressed SHA-256 asset pointers with explicit provenance (`"public_domain_scan"` vs. `"generated_reference"`), keeping multi-megabyte rasters out of JSON diffs.
+- Each specimen line records deskewed pixel-to-UPM calibration (`baseline_px`, `cap_height_px`, `x_height_px`, `px_per_upm`) and optional designspace coordinates (such as `{"opsz": 72}` vs. `{"opsz": 60}` printed on the same specimen page).
+- Glyphs link to one or more observed pixel crops (`evidence`), enabling multi-instance consensus denoising, calibrated vector-over-specimen overlay verification (`IoU` + Hausdorff error + G2 continuity + `design.json` stem enforcement), and atomic `_part.*` serif/terminal extraction for extrapolating missing characters cleanly.

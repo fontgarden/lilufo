@@ -1,0 +1,161 @@
+{
+  "format_shard": "glyphs",
+  "glyphs": {
+    "I": {
+      "category": "letter",
+      "export": true,
+      "note": "Reconstructed via clean stem + shared _part.serif_foot VARC components.",
+      "origin": {
+        "at": "@display_72pt",
+        "components": [
+          {
+            "base": "_part.serif_foot",
+            "center": [0, 0],
+            "id": "foot",
+            "location": {"SRFL": 42},
+            "rotate": 0,
+            "scale": [1, 1],
+            "skew": [0, 0],
+            "translate": [60, 0]
+          },
+          {
+            "base": "_part.serif_foot",
+            "center": [0, 0],
+            "id": "head",
+            "location": {"SRFL": 42},
+            "rotate": 0,
+            "scale": [1, -1],
+            "skew": [0, 0],
+            "translate": [60, 760]
+          }
+        ],
+        "contours": [
+          {
+            "id": "stem",
+            "role": "outer",
+            "segments": [
+              ["M", "bl", [60, 0]],
+              ["L", "br", [144, 0]],
+              ["L", "tr", [144, 760]],
+              ["L", "tl", [60, 760]],
+              ["Z"]
+            ],
+            "winding": "ccw"
+          }
+        ],
+        "sha256": "05b7214afa81de08",
+        "width": 204
+      },
+      "samples": [
+        {
+          "at": "@title_60pt",
+          "contours": {
+            "stem": {
+              "bl": [[62, 0]],
+              "br": [[148, 0]],
+              "tl": [[62, 760]],
+              "tr": [[148, 760]]
+            }
+          },
+          "id": "title_60pt",
+          "sha256": "c61f24923d388d63",
+          "width": 210
+        }
+      ],
+      "script": "latn",
+      "status": "draft",
+      "unicodes": ["U+0049"]
+    },
+    "O": {
+      "category": "letter",
+      "evidence": [
+        {
+          "crop_px": [306, 120, 108, 228],
+          "line": "line_72pt",
+          "origin_px": [306, 345],
+          "sheet": "enormous_1890",
+          "target_iou": 0.95,
+          "weight": 1
+        },
+        {
+          "crop_px": [562, 120, 108, 228],
+          "line": "line_72pt",
+          "origin_px": [562, 346],
+          "sheet": "enormous_1890",
+          "target_iou": 0.95,
+          "weight": 1
+        },
+        {
+          "crop_px": [1234, 578, 92, 190],
+          "line": "line_60pt",
+          "origin_px": [1234, 766],
+          "sheet": "enormous_1890",
+          "target_iou": 0.94,
+          "weight": 1
+        }
+      ],
+      "export": true,
+      "origin": {
+        "anchors": {"bottom": [182, -12], "top": [182, 772]},
+        "at": "@display_72pt",
+        "contours": [
+          {
+            "id": "outer",
+            "role": "outer",
+            "segments": [
+              ["M", "bottom", [182, -12], {"smooth": "g2", "tangent": "h"}],
+              ["C", "right", [288, -12], [336, 134], [336, 380], {"smooth": "g2", "tangent": "v"}],
+              ["C", "top", [336, 626], [288, 772], [182, 772], {"smooth": "g2", "tangent": "h"}],
+              ["C", "left", [76, 772], [28, 626], [28, 380], {"smooth": "g2", "tangent": "v"}],
+              ["Z", [28, 134], [76, -12]]
+            ],
+            "winding": "ccw"
+          },
+          {
+            "id": "counter",
+            "parent": "outer",
+            "role": "counter",
+            "segments": [
+              ["M", "in_bottom", [182, 2], {"smooth": "g2", "tangent": "h"}],
+              ["C", "in_left", [134, 2], [112, 134], [112, 380], {"smooth": "g2", "tangent": "v"}],
+              ["C", "in_top", [112, 626], [134, 758], [182, 758], {"smooth": "g2", "tangent": "h"}],
+              ["C", "in_right", [230, 758], [252, 626], [252, 380], {"smooth": "g2", "tangent": "v"}],
+              ["Z", [252, 134], [230, 2]]
+            ],
+            "winding": "cw"
+          }
+        ],
+        "sha256": "e4aadd6f6ac23827",
+        "width": 364
+      },
+      "samples": [
+        {
+          "anchors": {"bottom": [188, -12], "top": [188, 772]},
+          "at": "@title_60pt",
+          "contours": {
+            "counter": {
+              "Z": [[262, 138], [238, 6]],
+              "in_bottom": [[188, 6]],
+              "in_left": [[138, 6], [114, 138], [114, 380]],
+              "in_right": [[238, 754], [262, 622], [262, 380]],
+              "in_top": [[114, 622], [138, 754], [188, 754]]
+            },
+            "outer": {
+              "Z": [[28, 134], [80, -12]],
+              "bottom": [[188, -12]],
+              "left": [[80, 772], [28, 626], [28, 380]],
+              "right": [[296, -12], [348, 134], [348, 380]],
+              "top": [[348, 626], [296, 772], [188, 772]]
+            }
+          },
+          "id": "title_60pt",
+          "sha256": "e03cc083861afe2c",
+          "width": 376
+        }
+      ],
+      "script": "latn",
+      "status": "approved",
+      "unicodes": ["U+004F"]
+    }
+  }
+}

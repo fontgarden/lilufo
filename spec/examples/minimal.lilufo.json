@@ -1,70 +1,171 @@
 {
-  "font": {
-    "format": "lilufo",
-    "format_version": "0.1",
-    "family_name": "Minimal Grotesk",
-    "upm": 1024,
-    "version": [1, 0],
-    "license": {
-      "spdx": "OFL-1.1",
-      "reserved_names": [],
-      "copyright": "Copyright 2026 The Minimal Grotesk Authors"
-    },
-    "compile_policy": {
-      "outline_format": "glyf_quad",
-      "varc_mode": "native",
-      "hoi_compile": "dual",
-      "max_component_depth": 1,
-      "autohint": false
-    }
-  },
   "axes": {
     "axes": [
-      {"tag": "wght", "name": "Weight", "kind": "continuous", "hidden": false, "min": 400, "default": 400, "max": 700},
-      {"tag": "opsz", "name": "Optical Size", "kind": "continuous", "hidden": false, "min": 8, "default": 14, "max": 72}
+      {
+        "default": 400,
+        "hidden": false,
+        "kind": "continuous",
+        "max": 700,
+        "min": 400,
+        "name": "Weight",
+        "tag": "wght"
+      },
+      {
+        "default": 14,
+        "hidden": false,
+        "kind": "continuous",
+        "max": 72,
+        "min": 8,
+        "name": "Optical Size",
+        "tag": "opsz"
+      }
     ],
     "bookmarks": {
-      "regular": {"at": {"wght": 400, "opsz": 14}, "coverage": "full"},
-      "bold": {"at": {"wght": 700, "opsz": 14}, "coverage": "full"}
+      "bold": {
+        "at": {"opsz": 14, "wght": 700},
+        "coverage": "full"
+      },
+      "regular": {
+        "at": {"opsz": 14, "wght": 400},
+        "coverage": "full"
+      }
     },
     "instances": [
-      {"name": "Regular", "at": "@regular"},
-      {"name": "Bold", "at": "@bold"}
+      {"at": "@regular", "name": "Regular"},
+      {"at": "@bold", "name": "Bold"}
     ]
   },
   "design": {
-    "format_version": "0.1",
-    "provenance": "authored",
-    "grid": {"structure_step": 8, "optical_step": 2, "allow_off_grid_handles": false},
     "continuity_default": "g2",
+    "format_version": "0.1",
+    "grid": {"allow_off_grid_handles": false, "optical_step": 2, "structure_step": 8},
+    "provenance": "authored",
     "scripts": {
       "latn": {
         "controls": ["o"],
-        "zones": {
-          "x_height": {"y": 528, "overshoot": 12},
-          "baseline": {"y": 0, "overshoot": -12}
-        },
         "stems": {
-          "@regular": {"v_stem": [88, 4], "h_stem": [76, 4]},
-          "@bold": {"v_stem": [152, 6], "h_stem": [120, 6]}
+          "@bold": {"h_stem": [120, 6], "v_stem": [152, 6]},
+          "@regular": {"h_stem": [76, 4], "v_stem": [88, 4]}
+        },
+        "zones": {
+          "baseline": {"overshoot": -12, "y": 0},
+          "x_height": {"overshoot": 12, "y": 528}
         }
       }
     }
   },
-  "style": {
-    "name": "Upright",
-    "italic_angle": 0,
-    "vertical_metrics": {
-      "locked": true,
-      "use_typo_metrics": true,
-      "typo_ascender": 816,
-      "typo_descender": -208,
-      "typo_line_gap": 0,
-      "win_ascent": 1024,
-      "win_descent": 256,
-      "hhea_ascender": 816,
-      "hhea_descender": -208,
-      "hhea_line_gap": 0
+  "font": {
+    "compile_policy": {"hoi_compile": "dual", "max_component_depth": 1, "outline_format": "glyf_quad", "varc_mode": "native"},
+    "family_name": "Minimal Grotesk",
+    "format": "lilufo",
+    "format_version": "0.1",
+    "license": {"copyright": "Copyright 2026 The Minimal Grotesk Authors", "spdx": "OFL-1.1"},
+    "upm": 1024,
+    "version": [1, 0]
+  },
+  "glyphs": {
+    "o": {
+      "category": "letter",
+      "export": true,
+      "origin": {
+        "anchors": {"bottom": [288, -12], "top": [288, 540]},
+        "at": "@regular",
+        "contours": [
+          {
+            "id": "outer",
+            "role": "outer",
+            "segments": [
+              ["M", "bottom", [288, -12], {"smooth": "g2", "tangent": "h"}],
+              ["C", "right", [452, -12], [536, 104], [536, 264], {"smooth": "g2", "tangent": "v"}],
+              ["C", "top", [536, 424], [452, 540], [288, 540], {"smooth": "g2", "tangent": "h"}],
+              ["C", "left", [124, 540], [40, 424], [40, 264], {"smooth": "g2", "tangent": "v"}],
+              ["Z", [40, 104], [124, -12]]
+            ],
+            "winding": "ccw"
+          },
+          {
+            "id": "counter",
+            "parent": "outer",
+            "role": "counter",
+            "segments": [
+              ["M", "in_bottom", [288, 64], {"smooth": "g2", "tangent": "h"}],
+              ["C", "in_left", [176, 64], [128, 148], [128, 264], {"smooth": "g2", "tangent": "v"}],
+              ["C", "in_top", [128, 380], [176, 464], [288, 464], {"smooth": "g2", "tangent": "h"}],
+              ["C", "in_right", [400, 464], [448, 380], [448, 264], {"smooth": "g2", "tangent": "v"}],
+              ["Z", [448, 148], [400, 64]]
+            ],
+            "winding": "cw"
+          }
+        ],
+        "sha256": "63a1045a647b0504",
+        "width": 576
+      },
+      "proposals": {
+        "spacing-pass-2026-12-17": {
+          "author": "gemini-3.1-pro (agy)",
+          "base_sha256": "e3b0c44298fc1c14",
+          "ops": [
+            {"lsb_delta": 8, "op": "set_metrics", "rsb_delta": 8}
+          ],
+          "rationale": "Add 8 units to each sidebearing on Regular to match rhythm target.",
+          "target": "origin"
+        }
+      },
+      "samples": [
+        {
+          "anchors": {"bottom": [304, -12], "top": [304, 540]},
+          "at": "@bold",
+          "contours": {
+            "counter": {
+              "Z": [[424, 172], [388, 108]],
+              "in_bottom": [[304, 108]],
+              "in_left": [[220, 108], [184, 172], [184, 264]],
+              "in_right": [[388, 420], [424, 356], [424, 264]],
+              "in_top": [[184, 356], [220, 420], [304, 420]]
+            },
+            "outer": {
+              "Z": [[32, 104], [124, -12]],
+              "bottom": [[304, -12]],
+              "left": [[124, 540], [32, 424], [32, 264]],
+              "right": [[484, -12], [576, 104], [576, 264]],
+              "top": [[576, 424], [484, 540], [304, 540]]
+            }
+          },
+          "id": "bold",
+          "sha256": "73e2f84c4efaec15",
+          "width": 608
+        },
+        {
+          "at": {"opsz": 8, "wght": 700},
+          "deltas": {
+            "nodes": {"counter.in_left": [-12, 0], "counter.in_right": [12, 0]},
+            "width": 16
+          },
+          "id": "micro_counter_open",
+          "sha256": "dbf347ececca7e2e",
+          "support": {"opsz": [8, 8, 14], "wght": [500, 700, 700]}
+        }
+      ],
+      "script": "latn",
+      "status": "approved",
+      "trajectories": [
+        {
+          "axis": "wght",
+          "curve": {
+            "controls": {
+              "outer.left": [[0.33, -8], [0.67, -6]],
+              "outer.right": [[0.33, 8], [0.67, 6]]
+            },
+            "kind": "cubic_bezier"
+          },
+          "frame": "chord",
+          "handle_policy": "follow_node",
+          "id": "bowl_volume_curve",
+          "span": ["@regular", "@bold"],
+          "timing": "linear"
+        }
+      ],
+      "unicodes": ["U+006F"]
     }
   },
   "kerning": {
@@ -73,118 +174,24 @@
       "groups_first": {"O": ["o"]},
       "groups_second": {"O": ["o"]},
       "pairs": [
-        ["@O", "@O", {"@regular": -8, "@bold": -12}]
+        ["@O", "@O", {"@bold": -12, "@regular": -8}]
       ]
     }
   },
-  "glyphs": {
-    "o": {
-      "unicodes": ["U+006F"],
-      "script": "latn",
-      "category": "letter",
-      "export": true,
-      "status": "approved",
-      "mark_color": null,
-      "origin": {
-        "at": "@regular",
-        "sha256": "e3b0c44298fc1c14",
-        "width": 576,
-        "anchors": {"bottom": [288, -12], "top": [288, 540]},
-        "components": [],
-        "contours": [
-          {
-            "id": "outer",
-            "role": "outer",
-            "winding": "ccw",
-            "segments": [
-              ["M", "bottom", [288, -12], {"smooth": "g2", "tangent": "h"}],
-              ["C", "right", [452, -12], [536, 104], [536, 264], {"smooth": "g2", "tangent": "v"}],
-              ["C", "top", [536, 424], [452, 540], [288, 540], {"smooth": "g2", "tangent": "h"}],
-              ["C", "left", [124, 540], [40, 424], [40, 264], {"smooth": "g2", "tangent": "v"}],
-              ["Z", [40, 104], [124, -12]]
-            ]
-          },
-          {
-            "id": "counter",
-            "role": "counter",
-            "parent": "outer",
-            "winding": "cw",
-            "segments": [
-              ["M", "in_bottom", [288, 64], {"smooth": "g2", "tangent": "h"}],
-              ["C", "in_left", [176, 64], [128, 148], [128, 264], {"smooth": "g2", "tangent": "v"}],
-              ["C", "in_top", [128, 380], [176, 464], [288, 464], {"smooth": "g2", "tangent": "h"}],
-              ["C", "in_right", [400, 464], [448, 380], [448, 264], {"smooth": "g2", "tangent": "v"}],
-              ["Z", [448, 148], [400, 64]]
-            ]
-          }
-        ]
-      },
-      "samples": [
-        {
-          "id": "bold",
-          "at": "@bold",
-          "sha256": "9a7d2c1140be8821",
-          "width": 608,
-          "anchors": {"bottom": [304, -12], "top": [304, 540]},
-          "contours": {
-            "outer": {
-              "bottom": [[304, -12]],
-              "right": [[484, -12], [576, 104], [576, 264]],
-              "top": [[576, 424], [484, 540], [304, 540]],
-              "left": [[124, 540], [32, 424], [32, 264]],
-              "Z": [[32, 104], [124, -12]]
-            },
-            "counter": {
-              "in_bottom": [[304, 108]],
-              "in_left": [[220, 108], [184, 172], [184, 264]],
-              "in_top": [[184, 356], [220, 420], [304, 420]],
-              "in_right": [[388, 420], [424, 356], [424, 264]],
-              "Z": [[424, 172], [388, 108]]
-            }
-          }
-        },
-        {
-          "id": "micro_counter_open",
-          "at": {"wght": 700, "opsz": 8},
-          "support": {"wght": [500, 700, 700], "opsz": [8, 8, 14]},
-          "deltas": {
-            "width": 16,
-            "nodes": {
-              "counter.in_left": [-12, 0],
-              "counter.in_right": [12, 0]
-            }
-          }
-        }
-      ],
-      "trajectories": [
-        {
-          "id": "bowl_volume_curve",
-          "axis": "wght",
-          "span": ["@regular", "@bold"],
-          "frame": "chord",
-          "handle_policy": "follow_node",
-          "curve": {
-            "kind": "cubic_bezier",
-            "controls": {
-              "outer.right": [[0.33, 8], [0.67, 6]],
-              "outer.left": [[0.33, -8], [0.67, -6]]
-            }
-          },
-          "timing": "linear"
-        }
-      ],
-      "variants": [],
-      "proposals": {
-        "spacing-pass-2026-12-17": {
-          "target": "origin",
-          "base_sha256": "e3b0c44298fc1c14",
-          "author": "gemini-3.1-pro (agy)",
-          "rationale": "Add 8 units to each sidebearing on Regular to match rhythm target.",
-          "ops": [
-            {"op": "set_metrics", "lsb_delta": 8, "rsb_delta": 8}
-          ]
-        }
-      }
+  "style": {
+    "italic_angle": 0,
+    "name": "Upright",
+    "vertical_metrics": {
+      "hhea_ascender": 816,
+      "hhea_descender": -208,
+      "hhea_line_gap": 0,
+      "locked": true,
+      "typo_ascender": 816,
+      "typo_descender": -208,
+      "typo_line_gap": 0,
+      "use_typo_metrics": true,
+      "win_ascent": 1024,
+      "win_descent": 256
     }
   }
 }

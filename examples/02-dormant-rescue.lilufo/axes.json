@@ -1,0 +1,38 @@
+{
+  "axes": [
+    {
+      "default": 400,
+      "hidden": false,
+      "kind": "continuous",
+      "map": [[400, 88], [700, 148]],
+      "max": 700,
+      "min": 400,
+      "name": "Weight",
+      "tag": "wght"
+    },
+    {
+      "default": 0,
+      "hidden": false,
+      "kind": "discrete",
+      "max": 1,
+      "min": 0,
+      "name": "Italic",
+      "tag": "ital",
+      "values": [0, 1]
+    }
+  ],
+  "bookmarks": {
+    "bold": {
+      "at": {"wght": 700},
+      "coverage": "full"
+    },
+    "regular": {
+      "at": {"wght": 400},
+      "coverage": "full"
+    }
+  },
+  "instances": [
+    {"at": "@regular", "name": "Regular"},
+    {"at": "@bold", "name": "Bold"}
+  ]
+}

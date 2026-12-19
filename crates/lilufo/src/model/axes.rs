@@ -1,0 +1,209 @@
+//! Variation space axes, `avar` v1/v2 mappings, bookmarks, and named instances (`axes.json`).
+
+use std::collections::BTreeMap;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// Axis coordinate map keyed by OpenType 4-character axis tag or glyph-local axis name.
+pub type CoordMap = BTreeMap<String, f64>;
+
+/// A designspace location specified either by a `@bookmark` alias or explicit coordinates.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum LocationSpec {
+    /// Named bookmark reference such as `"@regular"` or `"@bold"`.
+    Bookmark(String),
+    /// Explicit coordinate map such as `{"wght": 700, "opsz": 8}`.
+    Coords(CoordMap),
+}
+
+impl LocationSpec {
+    /// Resolve this location spec to explicit coordinates using an optional `AxesDocument`.
+    pub fn resolve(&self, axes: Option<&AxesDocument>) -> Result<CoordMap, String> {
+        match self {
+            Self::Coords(coords) => Ok(coords.clone()),
+            Self::Bookmark(name) => {
+                let key = name.strip_prefix('@').unwrap_or(name);
+                let Some(axes) = axes else {
+                    return Err(format!(
+                        "bookmark {name:?} referenced without an axes document"
+                    ));
+                };
+                let Some(bookmark) = axes.bookmarks.get(key) else {
+                    return Err(format!("unknown bookmark {name:?}"));
+                };
+                Ok(bookmark.at.clone())
+            }
+        }
+    }
+}
+
+/// Axis classification.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AxisKind {
+    /// Continuous OpenType `fvar` user axis (`wght`, `wdth`, `opsz`).
+    #[default]
+    Continuous,
+    /// Discrete style axis (`ital`: `[0, 1]`).
+    Discrete,
+    /// Hidden internal or parametric structural axis (`XOPQ`, `YOPQ`, `XTRA`).
+    Parametric,
+}
+
+/// One designspace axis definition (font-wide or glyph-local).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Axis {
+    pub tag: String,
+    pub name: String,
+    #[serde(default)]
+    pub kind: AxisKind,
+    #[serde(default)]
+    pub hidden: bool,
+    pub min: f64,
+    pub default: f64,
+    pub max: f64,
+    /// Discrete allowed values when `kind == Discrete`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<f64>,
+    /// Optional piecewise `[user, design]` coordinate mapping (`avar` v1).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub map: Vec<[f64; 2]>,
+}
+
+impl Axis {
+    /// Map a user-space value into design space through `self.map`.
+    pub fn user_to_design(&self, user: f64) -> f64 {
+        if self.map.is_empty() {
+            return user;
+        }
+        let first = self.map[0];
+        if user <= first[0] {
+            return first[1] + (user - first[0]);
+        }
+        for pair in self.map.windows(2) {
+            let [x0, y0] = pair[0];
+            let [x1, y1] = pair[1];
+            if user <= x1 {
+                let span = x1 - x0;
+                return if span.abs() < f64::EPSILON {
+                    y0
+                } else {
+                    y0 + (user - x0) / span * (y1 - y0)
+                };
+            }
+        }
+        let last = self.map[self.map.len() - 1];
+        last[1] + (user - last[0])
+    }
+
+    /// Normalize a user-space coordinate into `[-1.0, 1.0]` around `self.default`.
+    pub fn normalize(&self, user: f64) -> f64 {
+        let design = self.user_to_design(user);
+        let d_min = self.user_to_design(self.min);
+        let d_def = self.user_to_design(self.default);
+        let d_max = self.user_to_design(self.max);
+        if (design - d_def).abs() < f64::EPSILON {
+            0.0
+        } else if design < d_def {
+            let span = d_def - d_min;
+            if span.abs() < f64::EPSILON {
+                0.0
+            } else {
+                ((design - d_def) / span).clamp(-1.0, 0.0)
+            }
+        } else {
+            let span = d_max - d_def;
+            if span.abs() < f64::EPSILON {
+                0.0
+            } else {
+                ((design - d_def) / span).clamp(0.0, 1.0)
+            }
+        }
+    }
+}
+
+/// Multi-dimensional axis coupling or designspace fence rule (`avar` Version 2.0).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Avar2Rule {
+    /// Regional tent `[min, peak, max]` in user space per axis tag.
+    pub when: BTreeMap<String, [f64; 3]>,
+    /// Output coordinate adjustments per target axis tag.
+    pub set: CoordMap,
+}
+
+/// Expected glyph coverage at a named bookmark.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BookmarkCoverage {
+    /// Traditional master-like bookmark expected across all non-invariant glyphs.
+    #[default]
+    Full,
+    /// Optional sparse correction coordinate.
+    Sparse,
+}
+
+/// A named designspace bookmark (`@regular`, `@bold`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Bookmark {
+    pub at: CoordMap,
+    #[serde(default)]
+    pub coverage: BookmarkCoverage,
+}
+
+/// A named static export instance (`fvar` NamedInstanceRecord).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct NamedInstance {
+    pub name: String,
+    pub at: LocationSpec,
+    /// Declarative static-instance glyph swaps (replacing Glyphs `Rename Glyphs` custom parameters).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub glyph_swaps: BTreeMap<String, String>,
+}
+
+/// Variation space document (`axes.json`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AxesDocument {
+    #[serde(default)]
+    pub axes: Vec<Axis>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub avar2: Vec<Avar2Rule>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bookmarks: BTreeMap<String, Bookmark>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub instances: Vec<NamedInstance>,
+}
+
+impl AxesDocument {
+    /// Look up an axis by tag.
+    pub fn axis(&self, tag: &str) -> Option<&Axis> {
+        self.axes.iter().find(|axis| axis.tag == tag)
+    }
+
+    /// Default coordinates across all defined axes.
+    pub fn default_location(&self) -> CoordMap {
+        self.axes
+            .iter()
+            .map(|axis| (axis.tag.clone(), axis.default))
+            .collect()
+    }
+}
+
+/// Evaluate a standard OpenType triangular support tent `[min, peak, max]` at coordinate `value`.
+pub fn tent_scalar(min: f64, peak: f64, max: f64, value: f64) -> f64 {
+    if (value - peak).abs() < 1e-9 {
+        return 1.0;
+    }
+    if value < peak {
+        if value <= min || (peak - min).abs() < 1e-9 {
+            0.0
+        } else {
+            ((value - min) / (peak - min)).clamp(0.0, 1.0)
+        }
+    } else if value >= max || (max - peak).abs() < 1e-9 {
+        0.0
+    } else {
+        ((max - value) / (max - peak)).clamp(0.0, 1.0)
+    }
+}

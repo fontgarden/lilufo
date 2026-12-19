@@ -1,0 +1,2720 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Document",
+  "description": "Complete logical `lilufo` font family document (supporting single-style shorthand and multi-style families).",
+  "type": "object",
+  "properties": {
+    "axes": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AxesDocument"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "color": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ColorDocument"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "design": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DesignSystem"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "design_md": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "features": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FeaturesDocument"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "font": {
+      "$ref": "#/$defs/FontInfo"
+    },
+    "glyphs": {
+      "description": "Single-style root shorthand glyphs.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Glyph"
+      }
+    },
+    "kerning": {
+      "description": "Single-style root shorthand kerning tables.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/KerningTable"
+      }
+    },
+    "proofs": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProofsDocument"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "specimens": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SpecimensDocument"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "style": {
+      "description": "Single-style root shorthand style info (used when `styles` is empty).",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/StyleInfo"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "styles": {
+      "description": "Multi-style workspace map (`\"upright\"`, `\"italic\"`). Empty when single-style root shorthand is used.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/StyleDocument"
+      }
+    }
+  },
+  "required": [
+    "font"
+  ],
+  "$defs": {
+    "AssetPointer": {
+      "description": "Content-addressed pointer to an external binary asset (specimen scan, neural weights).",
+      "type": "object",
+      "properties": {
+        "media_type": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "size": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "uri": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sha256",
+        "size",
+        "media_type",
+        "uri"
+      ]
+    },
+    "Avar2Rule": {
+      "description": "Multi-dimensional axis coupling or designspace fence rule (`avar` Version 2.0).",
+      "type": "object",
+      "properties": {
+        "set": {
+          "description": "Output coordinate adjustments per target axis tag.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "when": {
+          "description": "Regional tent `[min, peak, max]` in user space per axis tag.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "maxItems": 3,
+            "minItems": 3
+          }
+        }
+      },
+      "required": [
+        "when",
+        "set"
+      ]
+    },
+    "AxesDocument": {
+      "description": "Variation space document (`axes.json`).",
+      "type": "object",
+      "properties": {
+        "avar2": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Avar2Rule"
+          }
+        },
+        "axes": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Axis"
+          }
+        },
+        "bookmarks": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Bookmark"
+          }
+        },
+        "instances": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NamedInstance"
+          }
+        }
+      }
+    },
+    "Axis": {
+      "description": "One designspace axis definition (font-wide or glyph-local).",
+      "type": "object",
+      "properties": {
+        "default": {
+          "type": "number",
+          "format": "double"
+        },
+        "hidden": {
+          "type": "boolean",
+          "default": false
+        },
+        "kind": {
+          "$ref": "#/$defs/AxisKind",
+          "default": "continuous"
+        },
+        "map": {
+          "description": "Optional piecewise `[user, design]` coordinate mapping (`avar` v1).",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "maxItems": 2,
+            "minItems": 2
+          }
+        },
+        "max": {
+          "type": "number",
+          "format": "double"
+        },
+        "min": {
+          "type": "number",
+          "format": "double"
+        },
+        "name": {
+          "type": "string"
+        },
+        "tag": {
+          "type": "string"
+        },
+        "values": {
+          "description": "Discrete allowed values when `kind == Discrete`.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "required": [
+        "tag",
+        "name",
+        "min",
+        "default",
+        "max"
+      ]
+    },
+    "AxisKind": {
+      "description": "Axis classification.",
+      "oneOf": [
+        {
+          "description": "Continuous OpenType `fvar` user axis (`wght`, `wdth`, `opsz`).",
+          "type": "string",
+          "const": "continuous"
+        },
+        {
+          "description": "Discrete style axis (`ital`: `[0, 1]`).",
+          "type": "string",
+          "const": "discrete"
+        },
+        {
+          "description": "Hidden internal or parametric structural axis (`XOPQ`, `YOPQ`, `XTRA`).",
+          "type": "string",
+          "const": "parametric"
+        }
+      ]
+    },
+    "Bookmark": {
+      "description": "A named designspace bookmark (`@regular`, `@bold`).",
+      "type": "object",
+      "properties": {
+        "at": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "coverage": {
+          "$ref": "#/$defs/BookmarkCoverage",
+          "default": "full"
+        }
+      },
+      "required": [
+        "at"
+      ]
+    },
+    "BookmarkCoverage": {
+      "description": "Expected glyph coverage at a named bookmark.",
+      "oneOf": [
+        {
+          "description": "Traditional master-like bookmark expected across all non-invariant glyphs.",
+          "type": "string",
+          "const": "full"
+        },
+        {
+          "description": "Optional sparse correction coordinate.",
+          "type": "string",
+          "const": "sparse"
+        }
+      ]
+    },
+    "ColorDocument": {
+      "description": "Color document (`color.json`).",
+      "type": "object",
+      "properties": {
+        "colr_v1": {
+          "description": "Tagged JSON `COLRv1` paint DAGs keyed by glyph name.",
+          "type": "object",
+          "additionalProperties": true
+        },
+        "palettes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ColorPalette"
+          }
+        }
+      }
+    },
+    "ColorPalette": {
+      "description": "One `CPAL` color palette (`[r, g, b, a]` in `0.0..=1.0`).",
+      "type": "object",
+      "properties": {
+        "colors": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "maxItems": 4,
+            "minItems": 4
+          }
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "usable_with_dark_bg": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "usable_with_light_bg": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "colors"
+      ]
+    },
+    "CompilePolicy": {
+      "description": "Declarative compilation settings (eliminating imperative `build.py` scripts).",
+      "type": "object",
+      "properties": {
+        "autohint": {
+          "type": "boolean"
+        },
+        "hoi_compile": {
+          "$ref": "#/$defs/HoiCompileMode",
+          "default": "dual"
+        },
+        "hoi_max_error_units": {
+          "description": "Maximum allowed HOI sampling error in font units for `sampled_gvar` (default `0.25`).",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "max_component_depth": {
+          "description": "Maximum nested component depth (for example `1` to satisfy Google Fonts nested-component QA).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "outline_format": {
+          "$ref": "#/$defs/OutlineFormat",
+          "default": "glyf_quad"
+        },
+        "subset_imports": {
+          "type": "array",
+          "items": true
+        },
+        "varc_mode": {
+          "$ref": "#/$defs/VarcMode",
+          "default": "native"
+        }
+      }
+    },
+    "ConstructionRecipe": {
+      "description": "Optional constructive or neural geometry recipe paired with authoritative lowered `contours`.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "description": "`\"svg_path\"`, `\"primitives\"`, `\"skeleton_stroke\"`, `\"hyperbezier\"`, `\"varc_graph\"`, `\"neural\"`.",
+          "type": "string"
+        },
+        "recipe_sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": true,
+      "required": [
+        "kind"
+      ]
+    },
+    "Contour": {
+      "description": "One contour declared in `origin`.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "parent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "$ref": "#/$defs/ContourRole",
+          "default": "outer"
+        },
+        "segments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Segment"
+          }
+        },
+        "winding": {
+          "$ref": "#/$defs/Winding",
+          "default": "ccw"
+        }
+      },
+      "required": [
+        "id",
+        "segments"
+      ]
+    },
+    "ContourRole": {
+      "description": "Role of a contour in Canonical Contour Normal Form.",
+      "type": "string",
+      "enum": [
+        "outer",
+        "counter",
+        "open"
+      ]
+    },
+    "DesignSystem": {
+      "description": "Physical design-system document (`design.json`).",
+      "type": "object",
+      "properties": {
+        "continuity_default": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "format_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "grid": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GridSpec"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "provenance": {
+          "description": "`\"authored\"` or `\"extracted_on_migration\"`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scripts": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ScriptDesign"
+          }
+        }
+      }
+    },
+    "EditOp": {
+      "description": "One flat, syntax-safe semantic mutation targeting stable IDs.",
+      "oneOf": [
+        {
+          "description": "Translate an on-curve node by `(dx, dy)`, optionally carrying attached cubic handles.",
+          "type": "object",
+          "properties": {
+            "carry_handles": {
+              "type": "boolean",
+              "default": true
+            },
+            "contour": {
+              "type": "string"
+            },
+            "dx": {
+              "type": "number",
+              "format": "double"
+            },
+            "dy": {
+              "type": "number",
+              "format": "double"
+            },
+            "node": {
+              "type": "string"
+            },
+            "op": {
+              "type": "string",
+              "const": "move_node"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "contour",
+            "node",
+            "dx",
+            "dy"
+          ]
+        },
+        {
+          "description": "Scale a cubic handle's length along its current tangent direction (zero kink risk).",
+          "type": "object",
+          "properties": {
+            "contour": {
+              "type": "string"
+            },
+            "node": {
+              "type": "string"
+            },
+            "op": {
+              "type": "string",
+              "const": "scale_handle"
+            },
+            "ratio": {
+              "type": "number",
+              "format": "double"
+            },
+            "side": {
+              "$ref": "#/$defs/HandleSide"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "contour",
+            "node",
+            "side",
+            "ratio"
+          ]
+        },
+        {
+          "description": "Adjust advance width and/or shift all geometry by `lsb_delta` + expand width by `lsb_delta + rsb_delta`.",
+          "type": "object",
+          "properties": {
+            "lsb_delta": {
+              "type": "number",
+              "format": "double",
+              "default": 0.0
+            },
+            "op": {
+              "type": "string",
+              "const": "set_metrics"
+            },
+            "rsb_delta": {
+              "type": "number",
+              "format": "double",
+              "default": 0.0
+            },
+            "width": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op"
+          ]
+        },
+        {
+          "description": "Create or update an anchor coordinate.",
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "op": {
+              "type": "string",
+              "const": "set_anchor"
+            },
+            "x": {
+              "type": "number",
+              "format": "double"
+            },
+            "y": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "name",
+            "x",
+            "y"
+          ]
+        },
+        {
+          "description": "Snap cubic handles of a contour to satisfy declared `\"tangent\": \"h\" | \"v\"` constraints.",
+          "type": "object",
+          "properties": {
+            "contour": {
+              "type": "string"
+            },
+            "op": {
+              "type": "string",
+              "const": "enforce_constraints"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "contour"
+          ]
+        }
+      ]
+    },
+    "EvidenceRef": {
+      "description": "Calibrated specimen crop reference grounding a glyph to a sheet in `specimens.json`.",
+      "type": "object",
+      "properties": {
+        "crop_px": {
+          "description": "Bounding box `[x, y, width, height]` in image pixel coordinates.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 4,
+          "minItems": 4
+        },
+        "line": {
+          "type": "string"
+        },
+        "measured_iou": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "origin_px": {
+          "description": "Glyph origin `(0, 0)` in image pixel coordinates on the line's baseline.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "sheet": {
+          "type": "string"
+        },
+        "target_iou": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "weight": {
+          "type": "number",
+          "format": "double",
+          "default": 1.0
+        }
+      },
+      "required": [
+        "sheet",
+        "line",
+        "crop_px",
+        "origin_px"
+      ]
+    },
+    "ExtraNames": {
+      "description": "Optional OpenType `name` table entries.",
+      "type": "object",
+      "properties": {
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "designer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "designer_url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "manufacturer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "manufacturer_url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sample_text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "FeatureRecipe": {
+      "description": "One declarative feature recipe (materialized into `features/generated/<name>.fea`).",
+      "type": "object",
+      "properties": {
+        "generator": {
+          "type": "string"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "version": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "generator",
+        "version"
+      ]
+    },
+    "FeaturesDocument": {
+      "description": "Complete OpenType feature workspace.",
+      "type": "object",
+      "properties": {
+        "generated": {
+          "description": "Materialized `.fea` files (`features/generated/<name>.fea`).",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "main_fea": {
+          "description": "Entry-point `.fea` source (`features/main.fea`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "recipes": {
+          "description": "Declarative generator recipes (`features/recipes.json`).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FeatureRecipe"
+          }
+        }
+      }
+    },
+    "FontInfo": {
+      "description": "Top-level `font.json` metadata document.",
+      "type": "object",
+      "properties": {
+        "assets": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/AssetPointer"
+          }
+        },
+        "compile_policy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CompilePolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "extensions": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "family_name": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "format": {
+          "type": "string"
+        },
+        "format_version": {
+          "type": "string"
+        },
+        "license": {
+          "$ref": "#/$defs/LicenseInfo"
+        },
+        "lineage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LineageInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "migrated_vendor_data": {
+          "description": "Quarantined non-compiling vault for unmapped legacy vendor fields.",
+          "type": "object",
+          "additionalProperties": true
+        },
+        "names": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExtraNames"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sharding": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ShardingPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stat": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StatTable"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "upm": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "version": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0
+          },
+          "maxItems": 2,
+          "minItems": 2
+        }
+      },
+      "required": [
+        "format",
+        "format_version",
+        "family_name",
+        "upm",
+        "version",
+        "license"
+      ]
+    },
+    "Glyph": {
+      "description": "Complete autonomous glyph record.",
+      "type": "object",
+      "properties": {
+        "category": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EvidenceRef"
+          }
+        },
+        "export": {
+          "type": "boolean",
+          "default": true
+        },
+        "extensions": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "local_axes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Axis"
+          }
+        },
+        "mark_color": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "origin": {
+          "$ref": "#/$defs/OriginSample"
+        },
+        "production_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "proposals": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Proposal"
+          }
+        },
+        "samples": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Sample"
+          }
+        },
+        "script": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/GlyphStatus",
+          "default": "draft"
+        },
+        "trajectories": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Trajectory"
+          }
+        },
+        "unicodes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "variants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Variant"
+          }
+        }
+      },
+      "required": [
+        "origin"
+      ]
+    },
+    "GlyphStatus": {
+      "description": "Workflow review state, strictly distinct from visual `mark_color`.",
+      "type": "string",
+      "enum": [
+        "draft",
+        "needs_review",
+        "needs_revision",
+        "approved",
+        "locked"
+      ]
+    },
+    "GridSpec": {
+      "description": "Drawing coordinate grid specification, supporting both simple modulus and dyadic two-tier grids.",
+      "type": "object",
+      "properties": {
+        "allow_off_grid_handles": {
+          "description": "Whether off-curve handles may leave the declared grid.",
+          "type": "boolean",
+          "default": false
+        },
+        "modulus": {
+          "description": "Single uniform coordinate step (for example `1` or `4`).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "optical_step": {
+          "description": "Secondary dyadic optical-correction subgrid step (for example `2` on 1024 UPM).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "structure_step": {
+          "description": "Primary dyadic structural grid step (for example `8` on 1024 UPM).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        }
+      }
+    },
+    "HandlePolicy": {
+      "description": "How connected off-curve outline handles move when their parent on-curve node follows a curved trajectory.",
+      "oneOf": [
+        {
+          "description": "Connected incoming/outgoing cubic handles inherit the parent node's nonlinear displacement.",
+          "type": "string",
+          "const": "follow_node"
+        },
+        {
+          "description": "Connected handles rotate around the parent node along the circular-arc rotation angle.",
+          "type": "string",
+          "const": "rotate_with_tangent"
+        },
+        {
+          "description": "Handles are controlled by explicit separate trajectory targets.",
+          "type": "string",
+          "const": "explicit"
+        }
+      ]
+    },
+    "HandleSide": {
+      "description": "Which side of an on-curve node's cubic handle to scale.",
+      "type": "string",
+      "enum": [
+        "in",
+        "out",
+        "both"
+      ]
+    },
+    "HoiCompileMode": {
+      "description": "Higher-Order Interpolation binary lowering target.",
+      "oneOf": [
+        {
+          "description": "Analytical error-bounded sparse `gvar` sampling (universal DirectWrite + PDF support).",
+          "type": "string",
+          "const": "sampled_gvar"
+        },
+        {
+          "description": "Exact OpenType `avar` v2 polynomial linked axes (CoreText, HarfBuzz, FreeType, Chrome 148+).",
+          "type": "string",
+          "const": "avar2_polynomial"
+        },
+        {
+          "description": "Emit both a compact `avar2` web `.woff2` and a universally compatible sampled `.ttf`.",
+          "type": "string",
+          "const": "dual"
+        }
+      ]
+    },
+    "KerningDirection": {
+      "description": "Writing direction for a kerning table.",
+      "oneOf": [
+        {
+          "description": "Horizontal left-to-right (`kern`).",
+          "type": "string",
+          "const": "ltr"
+        },
+        {
+          "description": "Horizontal right-to-left (`kern`, logical order).",
+          "type": "string",
+          "const": "rtl"
+        },
+        {
+          "description": "Vertical top-to-bottom (`vkrn` for CJKV / Mongolian).",
+          "type": "string",
+          "const": "ttb"
+        }
+      ]
+    },
+    "KerningPair": {
+      "description": "One kerning pair `[first_side, second_side, {location_or_bookmark: value}]`.",
+      "type": "array",
+      "maxItems": 3,
+      "minItems": 3,
+      "prefixItems": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      ]
+    },
+    "KerningTable": {
+      "description": "Directional kerning shard (`kerning/<shard>.json`).",
+      "type": "object",
+      "properties": {
+        "direction": {
+          "$ref": "#/$defs/KerningDirection",
+          "default": "ltr"
+        },
+        "groups_first": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "groups_second": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "pairs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/KerningPair"
+          }
+        }
+      }
+    },
+    "LicenseInfo": {
+      "description": "SPDX license metadata and reserved font names.",
+      "type": "object",
+      "properties": {
+        "copyright": {
+          "description": "Copyright notice.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reserved_names": {
+          "description": "Reserved font names under OFL, if any.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "spdx": {
+          "description": "SPDX license identifier (for example `\"OFL-1.1\"`, `\"Apache-2.0\"`).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "spdx"
+      ]
+    },
+    "LineageInfo": {
+      "description": "Cryptographic source lineage for migrated or derived families.",
+      "type": "object",
+      "properties": {
+        "commit": {
+          "description": "Upstream commit hash.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "migrated_from_format": {
+          "description": "Source format migrated from (`\"glyphs2\"`, `\"glyphs3\"`, `\"ufo\"`, `\"fontra\"`, `\"ttf\"`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provenance": {
+          "description": "Provenance classification (`\"authored\"`, `\"migrated\"`, `\"decompiled_binary\"`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_sha256": {
+          "description": "SHA-256 digest of the retired upstream source file or archive.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "upstream_repo": {
+          "description": "Upstream repository URL.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "LocalizedText": {
+      "description": "Either a single default string or a BCP-47 language map.",
+      "anyOf": [
+        {
+          "description": "Single default string.",
+          "type": "string"
+        },
+        {
+          "description": "Language-keyed map (for example `\"en\"`, `\"ja\"`).",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    "LocationSpec": {
+      "description": "A designspace location specified either by a `@bookmark` alias or explicit coordinates.",
+      "anyOf": [
+        {
+          "description": "Named bookmark reference such as `\"@regular\"` or `\"@bold\"`.",
+          "type": "string"
+        },
+        {
+          "description": "Explicit coordinate map such as `{\"wght\": 700, \"opsz\": 8}`.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      ]
+    },
+    "NamedInstance": {
+      "description": "A named static export instance (`fvar` NamedInstanceRecord).",
+      "type": "object",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/LocationSpec"
+        },
+        "glyph_swaps": {
+          "description": "Declarative static-instance glyph swaps (replacing Glyphs `Rename Glyphs` custom parameters).",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "at"
+      ]
+    },
+    "OriginSample": {
+      "description": "Authoritative base geometry and topology of a glyph (`origin`).",
+      "type": "object",
+      "properties": {
+        "anchors": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "maxItems": 2,
+            "minItems": 2
+          }
+        },
+        "at": {
+          "$ref": "#/$defs/LocationSpec"
+        },
+        "components": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/VarcComponent"
+          }
+        },
+        "construction": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConstructionRecipe"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "contours": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Contour"
+          }
+        },
+        "lsb_expr": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rsb_expr": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "v_advance": {
+          "description": "Optional vertical CJKV advance (`vmtx`).",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "v_origin": {
+          "description": "Optional vertical CJKV origin (`VORG`).",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "width": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "at",
+        "width"
+      ]
+    },
+    "OutlineFormat": {
+      "description": "Target binary outline representation.",
+      "type": "string",
+      "enum": [
+        "glyf_quad",
+        "cff2",
+        "glyf1"
+      ]
+    },
+    "ProductionBaseline": {
+      "description": "Frozen production contract captured from a live served `.ttf` binary (`production-baseline.json`).",
+      "type": "object",
+      "properties": {
+        "advances": {
+          "description": "Expected advance widths keyed by bookmark or location tag -> glyph name -> width.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          "default": {}
+        },
+        "captured_date": {
+          "type": "string"
+        },
+        "cmap": {
+          "description": "Expected Unicode scalar -> glyph name mappings (`U+0041` -> `\"A\"`).",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        },
+        "served_ttf_sha256": {
+          "description": "SHA-256 of the served binary this baseline was captured from.",
+          "type": "string"
+        },
+        "shaping": {
+          "description": "Core shaping regression checks.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ShapingAssertion"
+          }
+        },
+        "vertical_metrics": {
+          "$ref": "#/$defs/VerticalMetrics"
+        }
+      },
+      "required": [
+        "served_ttf_sha256",
+        "captured_date",
+        "vertical_metrics"
+      ]
+    },
+    "ProofSpecimen": {
+      "description": "Proof waterfall / specimen line for visual A/B comparison (`specimens.json`).",
+      "type": "object",
+      "properties": {
+        "at": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "features": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "id": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "text"
+      ]
+    },
+    "ProofsDocument": {
+      "description": "Aggregated `proofs/` directory payload.",
+      "type": "object",
+      "properties": {
+        "production_baseline": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProductionBaseline"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "shaping": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ShapingAssertion"
+          }
+        },
+        "specimens": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProofSpecimen"
+          }
+        }
+      }
+    },
+    "Proposal": {
+      "description": "Revision-guarded inline candidate proposal (ignored by default production builds).",
+      "type": "object",
+      "properties": {
+        "author": {
+          "type": "string"
+        },
+        "base_sha256": {
+          "type": "string"
+        },
+        "ops": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EditOp"
+          }
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OriginSample"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rationale": {
+          "type": "string"
+        },
+        "sample": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sample"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "base_sha256",
+        "author",
+        "rationale"
+      ]
+    },
+    "Sample": {
+      "description": "A variation sample at a designspace location (either topology-once coordinate map or sparse `deltas`).",
+      "type": "object",
+      "properties": {
+        "anchors": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "maxItems": 2,
+            "minItems": 2
+          }
+        },
+        "at": {
+          "$ref": "#/$defs/LocationSpec"
+        },
+        "components": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/VarcComponent"
+          }
+        },
+        "contours": {
+          "description": "Topology-once coordinate rows: `contour_id -> segment_key -> [[x, y], ...]`.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "format": "double"
+                },
+                "maxItems": 2,
+                "minItems": 2
+              }
+            }
+          }
+        },
+        "deltas": {
+          "description": "Sparse regional overrides / deltas (avoiding duplicating untouched contours).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SparseDeltas"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "interpolation": {
+          "$ref": "#/$defs/SampleInterpolation"
+        },
+        "sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "support": {
+          "description": "Optional explicit OpenType support tent `{axis: [min, peak, max]}`.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "maxItems": 3,
+            "minItems": 3
+          }
+        },
+        "v_advance": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "width": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        }
+      },
+      "required": [
+        "id",
+        "at"
+      ]
+    },
+    "SampleInterpolation": {
+      "description": "Sample interpolation role.",
+      "oneOf": [
+        {
+          "description": "Standard OpenType `gvar` peak / linear variation sample.",
+          "type": "string",
+          "const": "linear_peak"
+        },
+        {
+          "description": "Smooth $C^1/C^2$ Higher-Order pass-through target drawing.",
+          "type": "string",
+          "const": "hoi_pass_through"
+        }
+      ]
+    },
+    "ScriptDesign": {
+      "description": "Per-script typographic targets (keyed by ISO 15924 lowercase script tag).",
+      "type": "object",
+      "properties": {
+        "body_frame": {
+          "description": "Optional CJK/Kana visual body frame `[x_min, y_min, x_max, y_max]`.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 4,
+          "minItems": 4
+        },
+        "controls": {
+          "description": "Approved archetype control glyphs (for example `[\"H\", \"O\", \"n\", \"o\"]`).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "em_box": {
+          "description": "Optional CJK/Kana em-box `[x_min, y_min, x_max, y_max]`.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 4,
+          "minItems": 4
+        },
+        "stems": {
+          "description": "Stem targets keyed by bookmark (`\"@regular\"`) or location tag.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/StemTargets"
+          }
+        },
+        "zones": {
+          "description": "Vertical alignment zones (`cap_height`, `x_height`, `baseline`, `descender`).",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/VerticalZone"
+          }
+        }
+      }
+    },
+    "Segment": {
+      "description": "Causal zero-duplication contour segment tuple: M, L, Q, C, H, Z, or Q_RING.",
+      "type": "array",
+      "minItems": 1
+    },
+    "ShapedGlyphExpectation": {
+      "description": "One expected HarfBuzz/HarfRust shaped glyph position.",
+      "type": "object",
+      "properties": {
+        "glyph": {
+          "type": "string"
+        },
+        "x_advance": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "x_offset": {
+          "type": "integer",
+          "format": "int32",
+          "default": 0
+        },
+        "y_advance": {
+          "type": "integer",
+          "format": "int32",
+          "default": 0
+        },
+        "y_offset": {
+          "type": "integer",
+          "format": "int32",
+          "default": 0
+        }
+      },
+      "required": [
+        "glyph",
+        "x_advance"
+      ]
+    },
+    "ShapingAssertion": {
+      "description": "One declarative HarfRust shaping assertion.",
+      "type": "object",
+      "properties": {
+        "at": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "expected": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ShapedGlyphExpectation"
+          }
+        },
+        "features": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "id": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "text",
+        "expected"
+      ]
+    },
+    "ShardingPolicy": {
+      "description": "Deterministic shard routing strategy for directory packages.",
+      "oneOf": [
+        {
+          "description": "Group glyphs by script and functional block (~50-200 glyphs per shard).",
+          "type": "string",
+          "const": "script_block"
+        },
+        {
+          "description": "Group large CJK sets into 256-codepoint Unicode block shards.",
+          "type": "string",
+          "const": "unicode256"
+        }
+      ]
+    },
+    "SparseDeltas": {
+      "description": "Sub-glyph sparse overrides / deltas relative to the interpolated variation field.",
+      "type": "object",
+      "properties": {
+        "anchors": {
+          "description": "Anchor deltas keyed by anchor name.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "maxItems": 2,
+            "minItems": 2
+          }
+        },
+        "nodes": {
+          "description": "Node or handle deltas keyed by `\"<contour>.<node>\"`, `\"<contour>.<node>.in\"`, or `\"<contour>.<node>.out\"`.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "maxItems": 2,
+            "minItems": 2
+          }
+        },
+        "v_advance": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "width": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        }
+      }
+    },
+    "SpecimenLine": {
+      "description": "One calibrated line of text inside a specimen image.",
+      "type": "object",
+      "properties": {
+        "at": {
+          "description": "Designspace location represented by this line (for example `{\"opsz\": 72}`).",
+          "type": "object",
+          "additionalProperties": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "baseline_px": {
+          "description": "Deskew baseline segment `[[x0, y0], [x1, y1]]` in image pixel coordinates (`y` downward).",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "maxItems": 2,
+            "minItems": 2
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "cap_height_px": {
+          "description": "Observed capital height in pixels along the line normal.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "id": {
+          "type": "string"
+        },
+        "px_per_upm": {
+          "description": "Linear scale factor in pixels per font unit (`cap_height_px / cap_height_upm`).",
+          "type": "number",
+          "format": "double"
+        },
+        "text": {
+          "type": "string"
+        },
+        "x_height_px": {
+          "description": "Observed lowercase x-height in pixels along the line normal.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        }
+      },
+      "required": [
+        "id",
+        "text",
+        "baseline_px",
+        "px_per_upm"
+      ]
+    },
+    "SpecimenProvenance": {
+      "description": "Origin of a specimen reference image.",
+      "oneOf": [
+        {
+          "description": "Historical or public-domain printed type specimen scan.",
+          "type": "string",
+          "const": "public_domain_scan"
+        },
+        {
+          "description": "Reference sheet synthesized by a conditioned image model (such as Nano Banana / Imagen).",
+          "type": "string",
+          "const": "generated_reference"
+        },
+        {
+          "description": "Contemporary designer calligraphy or drawing scan.",
+          "type": "string",
+          "const": "designer_scan"
+        }
+      ]
+    },
+    "SpecimenSheet": {
+      "description": "One specimen sheet linked to a content-addressed asset pointer in `font.json`.",
+      "type": "object",
+      "properties": {
+        "asset": {
+          "description": "Key inside `font.assets`.",
+          "type": "string"
+        },
+        "height_px": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "lines": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SpecimenLine"
+          }
+        },
+        "prompt_note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provenance": {
+          "$ref": "#/$defs/SpecimenProvenance",
+          "default": "public_domain_scan"
+        },
+        "source_note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "width_px": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "asset",
+        "width_px",
+        "height_px"
+      ]
+    },
+    "SpecimensDocument": {
+      "description": "Top-level `specimens.json` document.",
+      "type": "object",
+      "properties": {
+        "sheets": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/SpecimenSheet"
+          },
+          "default": {}
+        }
+      }
+    },
+    "StatAxisValue": {
+      "description": "OpenType `STAT` axis value record (Formats 1 through 4).",
+      "type": "object",
+      "properties": {
+        "axis": {
+          "description": "Format 1-3 single-axis tag; omitted for Format 4 multi-axis values.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "elidable": {
+          "description": "`ELIDABLE_AXIS_VALUE_NAME` flag.",
+          "type": "boolean"
+        },
+        "linked_value": {
+          "description": "Linked bold/italic style value (Format 3, for example `700` on Regular `400`).",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "location": {
+          "description": "Multi-axis coordinate combination (Format 4).",
+          "type": "object",
+          "additionalProperties": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "name": {
+          "description": "Human-readable style particle (for example `\"Regular\"`, `\"Bold\"`, `\"Italic\"`).",
+          "type": "string"
+        },
+        "older_sibling": {
+          "description": "`OLDER_SIBLING_FONT_ATTRIBUTE` flag.",
+          "type": "boolean"
+        },
+        "range_max": {
+          "description": "Range upper bound (Format 2).",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "range_min": {
+          "description": "Range lower bound (Format 2).",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "value": {
+          "description": "Single value (Format 1/3) or nominal value (Format 2).",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        }
+      },
+      "required": [
+        "name"
+      ]
+    },
+    "StatDesignAxis": {
+      "description": "OpenType `STAT` design axis entry.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "ordering": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "tag": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tag",
+        "name",
+        "ordering"
+      ]
+    },
+    "StatTable": {
+      "description": "Unified family OpenType `STAT` table specification.",
+      "type": "object",
+      "properties": {
+        "axis_values": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StatAxisValue"
+          }
+        },
+        "design_axes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StatDesignAxis"
+          }
+        },
+        "elidable_fallback_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "StemTargets": {
+      "description": "Stem thickness targets and tolerances `[target, tolerance]` at one pole/location.",
+      "type": "object",
+      "properties": {
+        "arch_join_min": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "h_stem": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "hairline": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "v_stem": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        }
+      }
+    },
+    "StyleDocument": {
+      "description": "Complete style payload (metadata, directional kerning tables, and glyph dictionary).",
+      "type": "object",
+      "properties": {
+        "glyphs": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Glyph"
+          },
+          "default": {}
+        },
+        "kerning": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/KerningTable"
+          }
+        },
+        "style": {
+          "$ref": "#/$defs/StyleInfo"
+        }
+      },
+      "required": [
+        "style"
+      ]
+    },
+    "StyleInfo": {
+      "description": "Style-level header (`style.json`).",
+      "type": "object",
+      "properties": {
+        "axis_pins": {
+          "description": "Fixed axis coordinates for this style (for example `{\"ital\": 1}`).",
+          "type": "object",
+          "additionalProperties": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "italic_angle": {
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "name": {
+          "type": "string"
+        },
+        "underline_position": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768
+        },
+        "underline_thickness": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768
+        },
+        "vertical_metrics": {
+          "$ref": "#/$defs/VerticalMetrics"
+        }
+      },
+      "required": [
+        "name",
+        "vertical_metrics"
+      ]
+    },
+    "Trajectory": {
+      "description": "One authored Higher-Order Interpolation trajectory record inside a glyph.",
+      "type": "object",
+      "properties": {
+        "axis": {
+          "description": "Primary axis tag along which this trajectory acts (for example `\"wght\"`, `\"ROT1\"`).",
+          "type": "string"
+        },
+        "curve": {
+          "$ref": "#/$defs/TrajectoryCurve"
+        },
+        "frame": {
+          "$ref": "#/$defs/TrajectoryFrame",
+          "default": "world"
+        },
+        "handle_policy": {
+          "$ref": "#/$defs/HandlePolicy",
+          "default": "follow_node"
+        },
+        "id": {
+          "type": "string"
+        },
+        "join_lower": {
+          "description": "Optional join continuity hint at the lower span boundary (`\"g1_smooth\"`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "join_upper": {
+          "description": "Optional join continuity hint at the upper span boundary (`\"g1_smooth\"`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "span": {
+          "description": "Lower and upper span endpoints `[lower, upper]` (bookmarks or numeric coordinates).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LocationSpec"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "support": {
+          "description": "Optional orthogonal axis support tents `{axis: [min, peak, max]}`.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "maxItems": 3,
+            "minItems": 3
+          }
+        },
+        "suspended": {
+          "description": "Populated when a destructive edit removed a targeted node ID.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "targets": {
+          "description": "Target IDs (`\"outer.right\"`, `\"arm.*\"`, `\"anchor:top\"`, `\"component:comp0\"`).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "timing": {
+          "$ref": "#/$defs/TrajectoryTiming",
+          "default": "linear"
+        }
+      },
+      "required": [
+        "id",
+        "axis",
+        "span",
+        "curve"
+      ]
+    },
+    "TrajectoryCurve": {
+      "description": "Spatial trajectory shape over an axis span.",
+      "oneOf": [
+        {
+          "description": "Quadratic Bernstein Bézier curve: 1 control point per target node/anchor/component.",
+          "type": "object",
+          "properties": {
+            "controls": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "format": "double"
+                },
+                "maxItems": 2,
+                "minItems": 2
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "quadratic_bezier"
+            }
+          },
+          "required": [
+            "kind",
+            "controls"
+          ]
+        },
+        {
+          "description": "Cubic Bernstein Bézier curve: 2 control points per target node/anchor/component.",
+          "type": "object",
+          "properties": {
+            "controls": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "array",
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "number",
+                    "format": "double"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2
+                },
+                "maxItems": 2,
+                "minItems": 2
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "cubic_bezier"
+            }
+          },
+          "required": [
+            "kind",
+            "controls"
+          ]
+        },
+        {
+          "description": "Circular arc around `center` preventing midpoint shrinkage of rotating strokes.",
+          "type": "object",
+          "properties": {
+            "center": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "format": "double"
+              },
+              "maxItems": 2,
+              "minItems": 2
+            },
+            "direction": {
+              "description": "`\"cw\"` or `\"ccw\"`.",
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "circular_arc"
+            }
+          },
+          "required": [
+            "kind",
+            "center",
+            "direction"
+          ]
+        }
+      ]
+    },
+    "TrajectoryFrame": {
+      "description": "Coordinate frame in which HOI trajectory controls are authored.",
+      "oneOf": [
+        {
+          "description": "Absolute font-unit coordinates `[x, y]`.",
+          "type": "string",
+          "const": "world"
+        },
+        {
+          "description": "Relative to the chord `P0 -> P1`: `[along_fraction, perpendicular_units]`.\nLosslessly interconvertible with Glyphs 4 `nodeAttr.hoi` and scales across orthogonal axes.",
+          "type": "string",
+          "const": "chord"
+        }
+      ]
+    },
+    "TrajectoryTiming": {
+      "description": "Temporal progression / easing `s(t)` along a trajectory span.",
+      "anyOf": [
+        {
+          "description": "Named preset: `\"linear\"`, `\"ease_in\"`, `\"ease_out\"`, `\"ease_in_out\"`.",
+          "type": "null"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "description": "1D cubic timing curve `(0,0) -> p1 -> p2 -> (1,1)` evaluated by Newton-Raphson.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string"
+            },
+            "p1": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "format": "double"
+              },
+              "maxItems": 2,
+              "minItems": 2
+            },
+            "p2": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "format": "double"
+              },
+              "maxItems": 2,
+              "minItems": 2
+            }
+          },
+          "required": [
+            "kind",
+            "p1",
+            "p2"
+          ]
+        }
+      ]
+    },
+    "VarcComponent": {
+      "description": "Decomposed OpenType `VARC` component placement.",
+      "type": "object",
+      "properties": {
+        "base": {
+          "type": "string"
+        },
+        "center": {
+          "type": "array",
+          "default": [
+            0.0,
+            0.0
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "id": {
+          "type": "string"
+        },
+        "location": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "rotate": {
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "scale": {
+          "type": "array",
+          "default": [
+            1.0,
+            1.0
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "skew": {
+          "type": "array",
+          "default": [
+            0.0,
+            0.0
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "translate": {
+          "type": "array",
+          "default": [
+            0.0,
+            0.0
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        }
+      },
+      "required": [
+        "id",
+        "base"
+      ]
+    },
+    "VarcMode": {
+      "description": "Variable component compilation mode.",
+      "type": "string",
+      "enum": [
+        "native",
+        "flatten"
+      ]
+    },
+    "Variant": {
+      "description": "Condition-gated alternate topology (`GSUB` `FeatureVariations` / `VARC`).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "origin": {
+          "$ref": "#/$defs/OriginSample"
+        },
+        "samples": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Sample"
+          }
+        },
+        "trajectories": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Trajectory"
+          }
+        },
+        "when": {
+          "description": "Axis condition ranges `{axis: [min, max]}`.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "maxItems": 2,
+            "minItems": 2
+          }
+        }
+      },
+      "required": [
+        "id",
+        "when",
+        "origin"
+      ]
+    },
+    "VerticalMetrics": {
+      "description": "Explicitly materialized vertical metrics (`OS/2` and `hhea`) preventing unintended reflow.",
+      "type": "object",
+      "properties": {
+        "hhea_ascender": {
+          "type": "integer",
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768
+        },
+        "hhea_descender": {
+          "type": "integer",
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768
+        },
+        "hhea_line_gap": {
+          "type": "integer",
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768
+        },
+        "locked": {
+          "description": "When `true`, compilers MUST emit these exact values instead of recomputing from glyph bounds.",
+          "type": "boolean",
+          "default": true
+        },
+        "typo_ascender": {
+          "type": "integer",
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768
+        },
+        "typo_descender": {
+          "type": "integer",
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768
+        },
+        "typo_line_gap": {
+          "type": "integer",
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768
+        },
+        "use_typo_metrics": {
+          "description": "Sets `OS/2.fsSelection` bit 7 (`USE_TYPO_METRICS`).",
+          "type": "boolean",
+          "default": true
+        },
+        "win_ascent": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "win_descent": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "typo_ascender",
+        "typo_descender",
+        "typo_line_gap",
+        "win_ascent",
+        "win_descent",
+        "hhea_ascender",
+        "hhea_descender",
+        "hhea_line_gap"
+      ]
+    },
+    "VerticalZone": {
+      "description": "Alignment zone with optical overshoot.",
+      "type": "object",
+      "properties": {
+        "overshoot": {
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "y": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "y"
+      ]
+    },
+    "Winding": {
+      "description": "Contour winding direction.",
+      "type": "string",
+      "enum": [
+        "ccw",
+        "cw",
+        "open"
+      ]
+    }
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "assets": {
+    "specimen_enormous_jpg": {
+      "media_type": "image/jpeg",
+      "sha256": "1180311121edd0b67035e37ec6752c4ce5b651f03e6e9fd7222396e87a671c8f",
+      "size": 404151,
+      "uri": "assets/enormous-1890-specimen.jpg"
+    }
+  },
+  "compile_policy": {"hoi_compile": "dual", "max_component_depth": 1, "outline_format": "glyf_quad", "varc_mode": "native"},
+  "family_name": "Enormous Revival",
+  "format": "lilufo",
+  "format_version": "0.1",
+  "license": {
+    "copyright": "Copyright 2026 Enormous Revival Authors (Public Domain 19th-Century Specimen Revival)",
+    "spdx": "OFL-1.1"
+  },
+  "lineage": {"provenance": "specimen_revival"},
+  "upm": 1000,
+  "version": [0, 1]
+}

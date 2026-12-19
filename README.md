@@ -1,7 +1,7 @@
 # lilufo
 
-**lilufo** (*Language-Model & Interpolation-Optimized Little Unified Font Object*) is an open, editor-agnostic source format specification for OpenType variable fonts, long-term font catalog maintenance, and AI-assisted type engineering.
-It is plain deterministic JSON (zero AI runtime required to edit, validate, or compile), inspired by the open-standard philosophy of [Unified Font Object (UFO)](https://unifiedfontobject.org/) and designed from the ground up for variable fields, Higher-Order Interpolation (HOI), Git collaboration, and reproducible compilation via [`fontc`](https://github.com/googlefonts/fontc).
+**lilufo** (*Language-Model & Interpolation-Optimized Little Unified Font Object*) is an open, editor-agnostic source format specification, reference Rust crate, and CLI for OpenType variable fonts, long-term font catalog maintenance, and AI-assisted type engineering.
+It is plain deterministic JSON (zero AI runtime required to edit, validate, or compile), inspired by the open-standard philosophy of [Unified Font Object (UFO)](https://unifiedfontobject.org/) and designed from the ground up for variable fields, Higher-Order Interpolation (HOI), specimen-grounded revival, Git collaboration, and reproducible compilation via [`fontc`](https://github.com/googlefonts/fontc).
 
 ## Why a new source format?
 
@@ -25,29 +25,71 @@ Existing font source formats were designed before variable fonts matured and bef
    Compilers lower the exact same source either to ultra-compact OpenType `avar` v2 polynomial axes (for web `.woff2` and modern engines) or to analytical error-bounded ($\varepsilon \le \frac{M}{8n^2}$) sparse `gvar` peaks (for native Windows DirectWrite and legacy PDF compatibility).
 4. **Dormant catalog durability & Surgical Hotfix Mode:**
    Explicitly materialized vertical metrics, `STAT` tables, generated `.fea`, and lowered `contours` eliminate version-dependent compiler drift over 15+ years, while `proofs/production-baseline.json` locks existing line-height reflow and HarfRust shaping when patching unmaintained catalog fonts.
-5. **AI-native & 2036 corpus ready:**
+5. **High-craft Image-to-OpenType specimen revival:**
+   Raw AI image-to-font auto-tracing produces wobbly 90-node blobs that bake paper grain, ink squeeze, or image-model jitter into every letter.
+   `lilufo` fixes this at the source format level with [`specimens.json`](spec/v0.1.md#14-specimen-evidence-and-image-to-opentype-calibration) deskewed pixel-to-UPM baseline calibration, multi-crop per-glyph `evidence` consensus (reconciling multiple occurrences of `O` or `n` across 72pt and 60pt specimen lines), shared minimal-node G2 `_part.*` `VARC` serifs and terminals, `design.json` stem/overshoot tolerances, and explicit `"generated_reference"` provenance when extrapolating missing characters with image models such as Nano Banana.
+6. **AI-native & 2036 corpus ready:**
    Causal zero-duplication contours, two-tier dyadic drawing grids (`structure_step` + `optical_step`), declarative `construction` recipes, node-ID multimodal proof grounding, `base_sha256`-guarded `proposals`, and lossless 1:1 projection to streaming JSONL and Apache Parquet / Arrow tables.
+
+## Quickstart (Rust crate & CLI)
+
+Build and run the `#![forbid(unsafe_code)]` reference library and CLI:
+
+```sh
+cargo test
+cargo run --bin lilufo -- check spec/examples/minimal.lilufo.json
+cargo run --bin lilufo -- check examples/01-hoi-kinetic.lilufo.json
+cargo run --bin lilufo -- check examples/02-dormant-rescue.lilufo
+cargo run --bin lilufo -- check examples/03-enormous-revival.lilufo
+```
+
+Evaluate a Higher-Order Interpolation (HOI) glyph at any coordinate:
+
+```sh
+cargo run --bin lilufo -- eval examples/01-hoi-kinetic.lilufo.json --glyph o --at wght=550,opsz=14
+cargo run --bin lilufo -- eval examples/01-hoi-kinetic.lilufo.json --glyph plus --at ROT1=45
+```
+
+Convert losslessly between Single-File Quickstart, Semantic Block Sharded Directory, and Streaming JSONL, or regenerate canonical JSON Schemas:
+
+```sh
+cargo run --bin lilufo -- split examples/01-hoi-kinetic.lilufo.json -o /tmp/hoi.lilufo
+cargo run --bin lilufo -- pack examples/02-dormant-rescue.lilufo -o /tmp/rescue.lilufo.jsonl --format jsonl
+cargo run --bin lilufo -- fmt examples/03-enormous-revival.lilufo
+cargo run --bin lilufo -- schema --out spec/schemas
+```
+
+## Demo example fonts
+
+- [`examples/01-hoi-kinetic.lilufo.json`](examples/01-hoi-kinetic.lilufo.json): Single-File Quickstart variable font (`wght`, `opsz`, `ROT1`) showcasing chord-frame cubic HOI optical center lift (`o`), exact circular-arc $90^\circ$ rotation HOI with zero midpoint shrinkage (`plus`), sparse optical-size deltas (`micro_counter_open`), and TrueType `Q_RING` loops (`circle`).
+- [`examples/02-dormant-rescue.lilufo/`](examples/02-dormant-rescue.lilufo): Unified whole-family (`styles/upright/` + `styles/italic/`) dormant Google Fonts rescue demonstrating locked vertical metrics, `STAT` Formats 1–4, materialized `features/generated/mark.fea`, `proofs/production-baseline.json`, quarantined `migrated_vendor_data`, auto-extracted `design.json`, and a surgical currency glyph addition (`U+20C1`).
+- [`examples/03-enormous-revival.lilufo/`](examples/03-enormous-revival.lilufo): High-craft Image-to-OpenType specimen revival anchored to a real verified public-domain 19th-century letterpress specimen (`72 POINT ENORMOUS Establishments` and `60 POINT Undenominational CONFERENCE`), demonstrating dual-line pixel-to-UPM calibration in `specimens.json`, multi-crop `evidence` consensus on `O`, shared G2 `_part.serif_foot` `VARC` serif brackets composed into `I`, and a `DESIGN.md` brief for Nano Banana character extrapolation.
 
 ## Format comparison
 
-| Dimension | UFO 3 + DesignSpace 5 | `.glyphs` / `.glyphspackage` | `.fontra` | **lilufo (`v0.1` draft)** |
+| Dimension | UFO 3 + DesignSpace 5 | `.glyphs` / `.glyphspackage` | `.fontra` | **lilufo (`v0.1`)** |
 | :--- | :--- | :--- | :--- | :--- |
 | **Governance & Spec** | Neutral public spec | Proprietary single-app (macOS) | Coupled to `fontra.py` | **Standalone spec + JSON Schemas** |
-| **Reference License** | Permissive | Closed app + OSS `glyphsLib` | `GPL-3.0` Python server | **`Apache-2.0` Rust / Python / Wasm** |
+| **Reference License** | Permissive | Closed app + OSS `glyphsLib` | `GPL-3.0` Python server | **`Apache-2.0` safe Rust crate & CLI** |
 | **File Granularity** | $M \times G$ files (3.6k–458k) | 1 monolith or $G$ files | $G$ files (600–65k) + CSVs | **12–36 block shards** (or 1-file quickstart) |
 | **Variation Model** | Static masters + XML glue | Masters + brace/bracket layers | `VariableGlyph` layers | **Topology-once `origin` + sparse field/deltas** |
-| **Higher-Order Interp.** | None (fake gemowespace UFOs) | Single-axis `nodeAttr.hoi` | None (only `avar2` maps) | **Multi-axis node-ID HOI -> `avar2` or `gvar`** |
+| **Higher-Order Interp.** | None (fake designspace UFOs) | Single-axis `nodeAttr.hoi` | None (only `avar2` maps) | **Multi-axis node-ID HOI -> `avar2` or `gvar`** |
 | **Variable Components** | Private `lib.plist` extension | Proprietary Smart Components | Native decomposed `VARC` | **Native decomposed `VARC` + local axes** |
+| **Specimen Revival** | Uncalibrated background image | Manual background image | None | **Deskewed `specimens.json` + multi-crop `evidence`** |
 | **Dormant Font Safety** | Python bit-rot, no binary lock | Implicit compiler drift | Unversioned schema drift | **Materialized lowering + `production-baseline.json`** |
 | **Editor-Free AI (`agy`)** | 25+ XML files + Python `venv` | Closed binary / plist syntax | `PackedPath` index fragility | **1-file quickstart, `construction`, `<80ms` CLI** |
 | **Corpus / ML Scale** | Slow XML syscalls, random order | Slow `glyphsLib`, `build.py` | Parallel array desync | **Canonical Normal Form + 1:1 Parquet / Arrow** |
 
 ## Repository layout
 
-- [`spec/v0.1.md`](spec/v0.1.md): Normative `v0.1` draft specification (package profiles, canonical JSON serialization, variation field, HOI math and lowering, `VARC`, `design.json`, dormant baseline locks, and agent edit protocol).
-- [`spec/examples/minimal.lilufo.json`](spec/examples/minimal.lilufo.json): Self-contained Single-File Quickstart example demonstrating topology-once contours, sparse deltas, HOI trajectories, and revision-guarded proposals.
+- [`spec/v0.1.md`](spec/v0.1.md): Normative `v0.1` draft specification (package profiles, canonical JSON serialization, variation field, HOI math and lowering, `VARC`, `design.json`, dormant baseline locks, specimen calibration, and agent edit protocol).
+- [`spec/schemas/`](spec/schemas): Machine-readable JSON Schemas (`lilufo-document.schema.json` and `lilufo-ops.schema.json`) generated directly from the Rust data model.
+- [`spec/examples/minimal.lilufo.json`](spec/examples/minimal.lilufo.json): Self-contained Single-File Quickstart reference example.
+- [`crates/lilufo/`](crates/lilufo): Safe Rust (`#![forbid(unsafe_code)]`) data model, canonical formatter, isomorphic I/O, validator, HOI variation evaluator, and `base_sha256`-guarded semantic ops engine.
+- [`crates/lilufo-cli/`](crates/lilufo-cli): `lilufo` command-line tool (`check`, `fmt`, `split`, `pack`, `eval`, `apply`, `schema`).
+- [`examples/`](examples): Validated demonstration fonts for HOI, dormant Google Fonts catalog maintenance, and specimen-to-OpenType revival.
 - [`research/ARCHITECTURE.md`](research/ARCHITECTURE.md): Deep architectural research, format audits, Google Fonts migration gates, Gemini/Antigravity mechanics, and pre-implementation findings.
-- [`DECISIONS.md`](DECISIONS.md): Architectural decision log and open naming choice.
+- [`DECISIONS.md`](DECISIONS.md): Architectural decision log (D1–D10).
 
 ## License
 

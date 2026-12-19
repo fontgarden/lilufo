@@ -1,0 +1,31 @@
+{
+  "sheets": {
+    "enormous_1890": {
+      "asset": "specimen_enormous_jpg",
+      "height_px": 844,
+      "lines": [
+        {
+          "at": {"opsz": 72},
+          "baseline_px": [[100, 344], [1908, 349]],
+          "cap_height_px": 218,
+          "id": "line_72pt",
+          "px_per_upm": 0.2868,
+          "text": "ENORMOUS Establishments",
+          "x_height_px": 144
+        },
+        {
+          "at": {"opsz": 60},
+          "baseline_px": [[104, 764], [1912, 768]],
+          "cap_height_px": 182,
+          "id": "line_60pt",
+          "px_per_upm": 0.2395,
+          "text": "Undenominational CONFERENCE",
+          "x_height_px": 122
+        }
+      ],
+      "provenance": "public_domain_scan",
+      "source_note": "72 POINT ENORMOUS Establishments / 60 POINT Undenominational CONFERENCE letterpress specimen",
+      "width_px": 2000
+    }
+  }
+}

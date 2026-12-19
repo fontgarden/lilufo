@@ -1,0 +1,508 @@
+//! Structural, compatibility-by-construction, dyadic-grid, tangent-lock, HOI, and specimen validation.
+
+use std::collections::HashSet;
+
+use serde::Serialize;
+
+use crate::model::{
+    Contour, Document, FORMAT_NAME, FORMAT_VERSION, Glyph, GridMembership, GridSpec, Segment,
+    TangentAxis, TangentConstraint, TrajectoryCurve,
+};
+
+/// Severity of a validation diagnostic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    Error,
+    Warning,
+}
+
+/// One structured diagnostic pinpointing exact `(style, glyph, target)` addresses for CLI and AI agents.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Diagnostic {
+    pub severity: Severity,
+    pub code: &'static str,
+    pub path: String,
+    pub message: String,
+}
+
+/// Dyadic / grid compliance statistics across a document.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct GridStats {
+    pub structure_points: usize,
+    pub optical_points: usize,
+    pub off_grid_points: usize,
+}
+
+/// Full validation result returned by [`validate`].
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct ValidationReport {
+    pub ok: bool,
+    pub glyph_count: usize,
+    pub sample_count: usize,
+    pub trajectory_count: usize,
+    pub specimen_evidence_count: usize,
+    pub grid_stats: GridStats,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl ValidationReport {
+    fn error(&mut self, code: &'static str, path: impl Into<String>, message: impl Into<String>) {
+        self.diagnostics.push(Diagnostic {
+            severity: Severity::Error,
+            code,
+            path: path.into(),
+            message: message.into(),
+        });
+    }
+
+    fn warn(&mut self, code: &'static str, path: impl Into<String>, message: impl Into<String>) {
+        self.diagnostics.push(Diagnostic {
+            severity: Severity::Warning,
+            code,
+            path: path.into(),
+            message: message.into(),
+        });
+    }
+}
+
+/// Validate a `Document` against the `lilufo` v0.1 specification.
+pub fn validate(doc: &Document) -> ValidationReport {
+    let mut report = ValidationReport::default();
+
+    if doc.font.format != FORMAT_NAME {
+        report.error(
+            "invalid_format",
+            "font.format",
+            format!("expected {:?}, got {:?}", FORMAT_NAME, doc.font.format),
+        );
+    }
+    if doc.font.format_version != FORMAT_VERSION {
+        report.error(
+            "unsupported_version",
+            "font.format_version",
+            format!(
+                "expected {:?}, got {:?}",
+                FORMAT_VERSION, doc.font.format_version
+            ),
+        );
+    }
+    if doc.font.upm == 0 {
+        report.error("invalid_upm", "font.upm", "UPM must be greater than 0");
+    }
+    if doc.font.license.spdx.trim().is_empty() {
+        report.error(
+            "missing_license",
+            "font.license.spdx",
+            "SPDX license identifier is required",
+        );
+    }
+
+    if let Some(axes) = &doc.axes {
+        let mut seen = HashSet::new();
+        for axis in &axes.axes {
+            if !seen.insert(axis.tag.as_str()) {
+                report.error(
+                    "duplicate_axis",
+                    format!("axes.{}", axis.tag),
+                    "duplicate axis tag",
+                );
+            }
+            if !(axis.min <= axis.default && axis.default <= axis.max) {
+                report.error(
+                    "invalid_axis_range",
+                    format!("axes.{}", axis.tag),
+                    format!(
+                        "default {} must lie within [{}..={}]",
+                        axis.default, axis.min, axis.max
+                    ),
+                );
+            }
+        }
+    }
+
+    if let Some(specimens) = &doc.specimens {
+        for (sheet_id, sheet) in &specimens.sheets {
+            if !doc.font.assets.contains_key(&sheet.asset) {
+                report.error(
+                    "missing_specimen_asset",
+                    format!("specimens.{sheet_id}"),
+                    format!(
+                        "asset pointer {:?} is missing from font.assets",
+                        sheet.asset
+                    ),
+                );
+            }
+            for line in &sheet.lines {
+                if line.basis().is_none() {
+                    report.error(
+                        "invalid_specimen_calibration",
+                        format!("specimens.{sheet_id}.{}", line.id),
+                        "specimen line needs non-zero baseline_px length and positive px_per_upm",
+                    );
+                }
+            }
+        }
+    }
+
+    let styles = doc.style_entries();
+    if styles.is_empty() {
+        report.error(
+            "missing_style",
+            "styles",
+            "document must define at least one style",
+        );
+    }
+
+    let grid = doc.design.as_ref().and_then(|d| d.grid.as_ref());
+
+    for (style_name, style_info, _kerning, glyphs) in styles {
+        if style_info.vertical_metrics.typo_ascender <= style_info.vertical_metrics.typo_descender {
+            report.error(
+                "invalid_vertical_metrics",
+                format!("{style_name}.style.vertical_metrics"),
+                "typo_ascender must be greater than typo_descender",
+            );
+        }
+
+        // Verify locked production baseline vertical metrics if present.
+        if let Some(baseline) = doc
+            .proofs
+            .as_ref()
+            .and_then(|p| p.production_baseline.as_ref())
+            && style_name == "default"
+            && baseline.vertical_metrics != style_info.vertical_metrics
+        {
+            report.error(
+                "baseline_vertical_metrics_drift",
+                format!("{style_name}.style.vertical_metrics"),
+                "style vertical metrics diverge from locked proofs/production-baseline.json",
+            );
+        }
+
+        for (glyph_name, glyph) in glyphs {
+            report.glyph_count += 1;
+            validate_glyph(doc, style_name, glyph_name, glyph, grid, &mut report);
+        }
+    }
+
+    report.ok = !report
+        .diagnostics
+        .iter()
+        .any(|d| d.severity == Severity::Error);
+    report
+}
+
+fn validate_glyph(
+    doc: &Document,
+    style_name: &str,
+    glyph_name: &str,
+    glyph: &Glyph,
+    grid: Option<&GridSpec>,
+    report: &mut ValidationReport,
+) {
+    let gpath = format!("{style_name}.glyphs.{glyph_name}");
+
+    if let Err(err) = glyph.origin.at.resolve(doc.axes.as_ref()) {
+        report.error("invalid_origin_location", format!("{gpath}.origin.at"), err);
+    }
+
+    // Collect valid contour IDs and `(contour_id.node_id)` addresses from `origin`.
+    let mut contour_ids = HashSet::new();
+    let mut node_addresses = HashSet::new();
+    for contour in &glyph.origin.contours {
+        if !contour_ids.insert(contour.id.as_str()) {
+            report.error(
+                "duplicate_contour_id",
+                format!("{gpath}.origin.{}", contour.id),
+                "duplicate contour ID in origin",
+            );
+        }
+        validate_contour_origin(&gpath, contour, grid, &mut node_addresses, report);
+    }
+
+    // Validate compatibility-by-construction on every variation sample.
+    for sample in &glyph.samples {
+        report.sample_count += 1;
+        let spath = format!("{gpath}.samples.{}", sample.id);
+        if let Err(err) = sample.at.resolve(doc.axes.as_ref()) {
+            report.error("invalid_sample_location", format!("{spath}.at"), err);
+        }
+
+        if !sample.contours.is_empty() {
+            for contour in &glyph.origin.contours {
+                let Some(sample_rows) = sample.contours.get(&contour.id) else {
+                    report.error(
+                        "incompatible_missing_contour",
+                        format!("{spath}.contours.{}", contour.id),
+                        "full sample omits contour declared in origin",
+                    );
+                    continue;
+                };
+                for seg in &contour.segments {
+                    let Some(key) = seg.sample_key() else {
+                        continue;
+                    };
+                    let expected_arity = seg.sample_arity();
+                    match sample_rows.get(key) {
+                        None => report.error(
+                            "incompatible_missing_node",
+                            format!("{spath}.contours.{}.{key}", contour.id),
+                            format!("missing coordinate row for origin segment key {key:?}"),
+                        ),
+                        Some(coords) if coords.len() != expected_arity => report.error(
+                            "incompatible_arity",
+                            format!("{spath}.contours.{}.{key}", contour.id),
+                            format!(
+                                "expected {expected_arity} coordinate pair(s) matching origin, found {}",
+                                coords.len()
+                            ),
+                        ),
+                        Some(coords) => {
+                            if let Some(grid_spec) = grid {
+                                record_grid_points(coords, grid_spec, &mut report.grid_stats);
+                            }
+                        }
+                    }
+                }
+            }
+            for extra_contour in sample.contours.keys() {
+                if !contour_ids.contains(extra_contour.as_str()) {
+                    report.error(
+                        "incompatible_extra_contour",
+                        format!("{spath}.contours.{extra_contour}"),
+                        "sample references contour ID absent from origin",
+                    );
+                }
+            }
+        }
+
+        if let Some(deltas) = &sample.deltas {
+            for target in deltas.nodes.keys() {
+                let base_target = target
+                    .strip_suffix(".in")
+                    .or_else(|| target.strip_suffix(".out"))
+                    .unwrap_or(target);
+                if !node_addresses.contains(base_target) {
+                    report.error(
+                        "unknown_delta_target",
+                        format!("{spath}.deltas.nodes.{target}"),
+                        format!("sparse delta targets unknown node {base_target:?}"),
+                    );
+                }
+            }
+        }
+    }
+
+    // Validate HOI trajectories.
+    for traj in &glyph.trajectories {
+        report.trajectory_count += 1;
+        let tpath = format!("{gpath}.trajectories.{}", traj.id);
+        for endpoint in &traj.span {
+            if let Err(err) = endpoint.resolve(doc.axes.as_ref()) {
+                report.error("invalid_trajectory_span", format!("{tpath}.span"), err);
+            }
+        }
+        match &traj.curve {
+            TrajectoryCurve::QuadraticBezier { controls } => {
+                for key in controls.keys() {
+                    check_traj_target(&tpath, key, &node_addresses, glyph, report);
+                }
+            }
+            TrajectoryCurve::CubicBezier { controls } => {
+                for key in controls.keys() {
+                    check_traj_target(&tpath, key, &node_addresses, glyph, report);
+                }
+            }
+            TrajectoryCurve::CircularArc { direction, .. } => {
+                if direction != "cw" && direction != "ccw" {
+                    report.error(
+                        "invalid_arc_direction",
+                        format!("{tpath}.curve.direction"),
+                        "circular_arc direction must be \"cw\" or \"ccw\"",
+                    );
+                }
+            }
+        }
+    }
+
+    // Validate calibrated specimen evidence references.
+    for ev in &glyph.evidence {
+        report.specimen_evidence_count += 1;
+        let Some(specimens) = &doc.specimens else {
+            report.error(
+                "missing_specimens_doc",
+                format!("{gpath}.evidence"),
+                format!(
+                    "evidence references sheet {:?} but specimens.json is absent",
+                    ev.sheet
+                ),
+            );
+            continue;
+        };
+        let Some(sheet) = specimens.sheets.get(&ev.sheet) else {
+            report.error(
+                "unknown_specimen_sheet",
+                format!("{gpath}.evidence"),
+                format!("unknown specimen sheet {:?}", ev.sheet),
+            );
+            continue;
+        };
+        if !sheet.lines.iter().any(|l| l.id == ev.line) {
+            report.error(
+                "unknown_specimen_line",
+                format!("{gpath}.evidence"),
+                format!("specimen sheet {:?} has no line {:?}", ev.sheet, ev.line),
+            );
+        }
+    }
+}
+
+fn validate_contour_origin(
+    gpath: &str,
+    contour: &Contour,
+    grid: Option<&GridSpec>,
+    node_addresses: &mut HashSet<String>,
+    report: &mut ValidationReport,
+) {
+    let mut local_ids = HashSet::new();
+    let Some(first) = contour.segments.first() else {
+        report.warn(
+            "empty_contour",
+            format!("{gpath}.origin.{}", contour.id),
+            "contour has no segments",
+        );
+        return;
+    };
+    if !matches!(first, Segment::Move { .. } | Segment::QuadRing { .. }) {
+        report.error(
+            "invalid_contour_start",
+            format!("{gpath}.origin.{}", contour.id),
+            "contour must begin with M or Q_RING",
+        );
+    }
+
+    for (idx, seg) in contour.segments.iter().enumerate() {
+        if let Some((node_id, pos)) = seg.on_curve() {
+            if !local_ids.insert(node_id.to_owned()) {
+                report.error(
+                    "duplicate_node_id",
+                    format!("{gpath}.origin.{}.{node_id}", contour.id),
+                    "duplicate node ID within contour",
+                );
+            }
+            node_addresses.insert(format!("{}.{node_id}", contour.id));
+
+            if let Some(grid_spec) = grid {
+                match grid_spec.classify(pos[0], pos[1]) {
+                    GridMembership::Structure => report.grid_stats.structure_points += 1,
+                    GridMembership::Optical => report.grid_stats.optical_points += 1,
+                    GridMembership::OffGrid => {
+                        report.grid_stats.off_grid_points += 1;
+                        report.warn(
+                            "off_grid_node",
+                            format!("{gpath}.origin.{}.{node_id}", contour.id),
+                            format!("node [{}, {}] violates declared grid", pos[0], pos[1]),
+                        );
+                    }
+                    GridMembership::Unconstrained => {}
+                }
+            }
+
+            // Check explicit horizontal / vertical tangent locks against adjacent cubic handles.
+            if let Some(tangent) = seg.attrs().and_then(|a| a.tangent) {
+                let incoming_handle = match seg {
+                    Segment::Cubic { c2, .. } => Some(*c2),
+                    Segment::Move { .. } => match contour.segments.last() {
+                        Some(Segment::Close { controls }) if controls.len() == 2 => {
+                            Some(controls[1])
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let outgoing_handle = match contour.segments.get(idx + 1) {
+                    Some(Segment::Cubic { c1, .. }) => Some(*c1),
+                    Some(Segment::Close { controls }) if controls.len() == 2 => Some(controls[0]),
+                    _ => None,
+                };
+                for handle in [incoming_handle, outgoing_handle].into_iter().flatten() {
+                    match tangent {
+                        TangentConstraint::Axis(TangentAxis::Horizontal)
+                            if (handle[1] - pos[1]).abs() > 0.05 =>
+                        {
+                            report.warn(
+                                "tangent_lock_violation",
+                                format!("{gpath}.origin.{}.{node_id}", contour.id),
+                                format!(
+                                    "handle [{}, {}] violates horizontal tangent lock at y={}",
+                                    handle[0], handle[1], pos[1]
+                                ),
+                            );
+                        }
+                        TangentConstraint::Axis(TangentAxis::Vertical)
+                            if (handle[0] - pos[0]).abs() > 0.05 =>
+                        {
+                            report.warn(
+                                "tangent_lock_violation",
+                                format!("{gpath}.origin.{}.{node_id}", contour.id),
+                                format!(
+                                    "handle [{}, {}] violates vertical tangent lock at x={}",
+                                    handle[0], handle[1], pos[0]
+                                ),
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn record_grid_points(coords: &[[f64; 2]], grid: &GridSpec, stats: &mut GridStats) {
+    if let Some(last) = coords.last() {
+        match grid.classify(last[0], last[1]) {
+            GridMembership::Structure => stats.structure_points += 1,
+            GridMembership::Optical => stats.optical_points += 1,
+            GridMembership::OffGrid => stats.off_grid_points += 1,
+            GridMembership::Unconstrained => {}
+        }
+    }
+}
+
+fn check_traj_target(
+    tpath: &str,
+    target: &str,
+    node_addresses: &HashSet<String>,
+    glyph: &Glyph,
+    report: &mut ValidationReport,
+) {
+    if let Some(anchor) = target.strip_prefix("anchor:") {
+        if !glyph.origin.anchors.contains_key(anchor) {
+            report.error(
+                "unknown_trajectory_anchor",
+                tpath,
+                format!("trajectory targets unknown anchor {anchor:?}"),
+            );
+        }
+        return;
+    }
+    if let Some(comp) = target.strip_prefix("component:") {
+        if !glyph.origin.components.iter().any(|c| c.id == comp) {
+            report.error(
+                "unknown_trajectory_component",
+                tpath,
+                format!("trajectory targets unknown component {comp:?}"),
+            );
+        }
+        return;
+    }
+    if !target.contains('*') && !node_addresses.contains(target) {
+        report.error(
+            "unknown_trajectory_node",
+            tpath,
+            format!("trajectory targets unknown node {target:?}"),
+        );
+    }
+}

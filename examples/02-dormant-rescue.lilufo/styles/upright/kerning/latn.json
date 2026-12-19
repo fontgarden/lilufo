@@ -1,0 +1,8 @@
+{
+  "direction": "ltr",
+  "groups_first": {"H": ["H"]},
+  "groups_second": {"H": ["H"]},
+  "pairs": [
+    ["@H", "@H", {"@bold": 0, "@regular": 0}]
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "axes": [
+    {
+      "default": 72,
+      "hidden": false,
+      "kind": "continuous",
+      "max": 72,
+      "min": 60,
+      "name": "Optical Size",
+      "tag": "opsz"
+    }
+  ],
+  "bookmarks": {
+    "display_72pt": {
+      "at": {"opsz": 72},
+      "coverage": "full"
+    },
+    "title_60pt": {
+      "at": {"opsz": 60},
+      "coverage": "full"
+    }
+  },
+  "instances": [
+    {"at": "@display_72pt", "name": "72pt Display"},
+    {"at": "@title_60pt", "name": "60pt Title"}
+  ]
+}

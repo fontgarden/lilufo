@@ -1,0 +1,199 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "EditBatch",
+  "description": "Atomic hash-guarded mutation batch emitted by an agent or CLI tool.",
+  "type": "object",
+  "properties": {
+    "base_sha256": {
+      "description": "Required SHA-256 precondition matching the read layer's canonical content hash.",
+      "type": "string"
+    },
+    "glyph": {
+      "type": "string"
+    },
+    "ops": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/EditOp"
+      }
+    },
+    "style": {
+      "description": "Optional style key (`\"upright\"`, `\"italic\"`); defaults to the first/root style.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "target": {
+      "description": "`\"origin\"` or a `sample.id` (for example `\"bold\"`).",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "glyph",
+    "target",
+    "base_sha256",
+    "ops"
+  ],
+  "$defs": {
+    "EditOp": {
+      "description": "One flat, syntax-safe semantic mutation targeting stable IDs.",
+      "oneOf": [
+        {
+          "description": "Translate an on-curve node by `(dx, dy)`, optionally carrying attached cubic handles.",
+          "type": "object",
+          "properties": {
+            "carry_handles": {
+              "type": "boolean",
+              "default": true
+            },
+            "contour": {
+              "type": "string"
+            },
+            "dx": {
+              "type": "number",
+              "format": "double"
+            },
+            "dy": {
+              "type": "number",
+              "format": "double"
+            },
+            "node": {
+              "type": "string"
+            },
+            "op": {
+              "type": "string",
+              "const": "move_node"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "contour",
+            "node",
+            "dx",
+            "dy"
+          ]
+        },
+        {
+          "description": "Scale a cubic handle's length along its current tangent direction (zero kink risk).",
+          "type": "object",
+          "properties": {
+            "contour": {
+              "type": "string"
+            },
+            "node": {
+              "type": "string"
+            },
+            "op": {
+              "type": "string",
+              "const": "scale_handle"
+            },
+            "ratio": {
+              "type": "number",
+              "format": "double"
+            },
+            "side": {
+              "$ref": "#/$defs/HandleSide"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "contour",
+            "node",
+            "side",
+            "ratio"
+          ]
+        },
+        {
+          "description": "Adjust advance width and/or shift all geometry by `lsb_delta` + expand width by `lsb_delta + rsb_delta`.",
+          "type": "object",
+          "properties": {
+            "lsb_delta": {
+              "type": "number",
+              "format": "double",
+              "default": 0.0
+            },
+            "op": {
+              "type": "string",
+              "const": "set_metrics"
+            },
+            "rsb_delta": {
+              "type": "number",
+              "format": "double",
+              "default": 0.0
+            },
+            "width": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op"
+          ]
+        },
+        {
+          "description": "Create or update an anchor coordinate.",
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "op": {
+              "type": "string",
+              "const": "set_anchor"
+            },
+            "x": {
+              "type": "number",
+              "format": "double"
+            },
+            "y": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "name",
+            "x",
+            "y"
+          ]
+        },
+        {
+          "description": "Snap cubic handles of a contour to satisfy declared `\"tangent\": \"h\" | \"v\"` constraints.",
+          "type": "object",
+          "properties": {
+            "contour": {
+              "type": "string"
+            },
+            "op": {
+              "type": "string",
+              "const": "enforce_constraints"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "contour"
+          ]
+        }
+      ]
+    },
+    "HandleSide": {
+      "description": "Which side of an on-curve node's cubic handle to scale.",
+      "type": "string",
+      "enum": [
+        "in",
+        "out",
+        "both"
+      ]
+    }
+  }
+}

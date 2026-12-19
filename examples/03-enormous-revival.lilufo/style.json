@@ -1,0 +1,16 @@
+{
+  "italic_angle": 0,
+  "name": "Condensed Display",
+  "vertical_metrics": {
+    "hhea_ascender": 820,
+    "hhea_descender": -200,
+    "hhea_line_gap": 0,
+    "locked": true,
+    "typo_ascender": 820,
+    "typo_descender": -200,
+    "typo_line_gap": 0,
+    "use_typo_metrics": true,
+    "win_ascent": 960,
+    "win_descent": 240
+  }
+}
