@@ -165,19 +165,27 @@ pub fn validate(doc: &Document) -> ValidationReport {
             );
         }
 
-        // Verify locked production baseline vertical metrics if present.
+        // Verify locked production baseline vertical metrics for both single-style and multi-style families.
         if let Some(baseline) = doc
             .proofs
             .as_ref()
             .and_then(|p| p.production_baseline.as_ref())
-            && style_name == "default"
-            && baseline.vertical_metrics != style_info.vertical_metrics
         {
-            report.error(
-                "baseline_vertical_metrics_drift",
-                format!("{style_name}.style.vertical_metrics"),
-                "style vertical metrics diverge from locked proofs/production-baseline.json",
-            );
+            let expected_vm = baseline.style_vertical_metrics.get(style_name).or_else(|| {
+                let target_style = baseline.style.as_deref().unwrap_or("default");
+                (style_name == target_style
+                    || (target_style == "default" && style_name == "upright"))
+                    .then_some(&baseline.vertical_metrics)
+            });
+            if let Some(expected) = expected_vm
+                && expected != &style_info.vertical_metrics
+            {
+                report.error(
+                    "baseline_vertical_metrics_drift",
+                    format!("{style_name}.style.vertical_metrics"),
+                    "style vertical metrics diverge from locked proofs/production-baseline.json",
+                );
+            }
         }
 
         for (glyph_name, glyph) in glyphs {

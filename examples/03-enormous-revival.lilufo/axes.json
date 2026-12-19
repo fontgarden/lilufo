@@ -1,13 +1,13 @@
 {
   "axes": [
     {
-      "default": 72,
-      "hidden": false,
-      "kind": "continuous",
-      "max": 72,
-      "min": 60,
+      "tag": "opsz",
       "name": "Optical Size",
-      "tag": "opsz"
+      "kind": "continuous",
+      "hidden": false,
+      "min": 60,
+      "default": 72,
+      "max": 72
     }
   ],
   "bookmarks": {
@@ -21,7 +21,7 @@
     }
   },
   "instances": [
-    {"at": "@display_72pt", "name": "72pt Display"},
-    {"at": "@title_60pt", "name": "60pt Title"}
+    {"name": "72pt Display", "at": "@display_72pt"},
+    {"name": "60pt Title", "at": "@title_60pt"}
   ]
 }

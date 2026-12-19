@@ -6,13 +6,31 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::{Command as ProcessCommand, ExitCode};
 
-use clap::{Parser, Subcommand};
-use lilufo::model::EditBatch;
+use clap::{Parser, Subcommand, ValueEnum};
+use lilufo::model::{EditBatch, HoiCompileMode, ProductionBaseline};
 use lilufo::{
-    ApplyOptions, apply_ops, document_json_schema, evaluate_glyph, export_designspace, load_path,
-    ops_json_schema, save_dir, save_jsonl, save_single_file, stamp_hashes, to_canonical_json,
-    validate,
+    ApplyOptions, VerifyOptions, apply_ops, capture_production_baseline, document_json_schema,
+    evaluate_glyph, export_designspace_with_mode, load_path, ops_json_schema, parse_codepoint,
+    save_dir, save_jsonl, save_single_file, stamp_hashes, to_canonical_json, validate,
+    verify_binary_against_baseline,
 };
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum CliHoiMode {
+    SampledGvar,
+    Avar2Polynomial,
+    Dual,
+}
+
+impl From<CliHoiMode> for HoiCompileMode {
+    fn from(m: CliHoiMode) -> Self {
+        match m {
+            CliHoiMode::SampledGvar => Self::SampledGvar,
+            CliHoiMode::Avar2Polynomial => Self::Avar2Polynomial,
+            CliHoiMode::Dual => Self::Dual,
+        }
+    }
+}
 
 #[derive(Parser)]
 #[command(
@@ -78,27 +96,69 @@ enum Command {
         #[arg(long)]
         user_approved: bool,
     },
-    /// Lower a lilufo source into a DesignSpace 5 + UFO 3 directory (resolving sparse deltas & HOI).
+    /// Lower a lilufo source into a DesignSpace 5/5.1 + UFO 3 directory (sampled_gvar or avar2_polynomial).
     ExportDesignspace {
         input: PathBuf,
         #[arg(short, long)]
         out: PathBuf,
         #[arg(long)]
         style: Option<String>,
+        /// HOI lowering mode (`sampled-gvar` or `avar2-polynomial`).
+        #[arg(long, value_enum, default_value_t = CliHoiMode::SampledGvar)]
+        hoi_mode: CliHoiMode,
     },
-    /// Compile a lilufo source directly into a variable/static OpenType `.ttf` via `fontc`.
+    /// Compile a lilufo source directly into a variable/static OpenType `.ttf` via `fontc` / `fontmake`.
     Compile {
         input: PathBuf,
         #[arg(short, long)]
         out: PathBuf,
         #[arg(long)]
         style: Option<String>,
-        /// Path to the `fontc` executable (defaults to `fontc` on PATH).
+        /// HOI lowering mode (`sampled-gvar`, `avar2-polynomial`, or `dual`).
+        #[arg(long, value_enum, default_value_t = CliHoiMode::SampledGvar)]
+        hoi_mode: CliHoiMode,
+        /// Path to the `fontc` executable (used for `sampled-gvar`).
         #[arg(long, default_value = "fontc")]
         fontc: PathBuf,
+        /// Path to the `fontmake` executable (used for `avar2-polynomial` OpenType `avar` v2 emission).
+        #[arg(long, default_value = "fontmake")]
+        fontmake: PathBuf,
         /// Optional directory to keep the lowered DesignSpace + UFO intermediates for inspection.
         #[arg(long)]
         keep_designspace: Option<PathBuf>,
+    },
+    /// Verify a compiled `.ttf`/`.otf` binary against a locked `production-baseline.json` (Surgical Hotfix Mode).
+    Verify {
+        /// Path to the compiled OpenType binary (`.ttf` / `.otf`).
+        binary: PathBuf,
+        /// Path to `proofs/production-baseline.json` (or a `.lilufo` source containing one).
+        #[arg(long)]
+        baseline: PathBuf,
+        /// Optional `.lilufo` source used to resolve `@bookmark` locations in `advances`.
+        #[arg(long)]
+        source: Option<PathBuf>,
+        /// Comma-separated newly added Unicode code points permitted in `cmap` (e.g. `U+20C1,U+20C2`).
+        #[arg(long, default_value = "")]
+        allow_added_codepoints: String,
+        /// Maximum tolerated advance/shaping drift in font units (default `0`).
+        #[arg(long, default_value_t = 0)]
+        tolerance: i32,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Capture a frozen `proofs/production-baseline.json` contract from a served `.ttf`/`.otf` binary.
+    CaptureBaseline {
+        /// Path to the served OpenType binary (`.ttf` / `.otf`).
+        binary: PathBuf,
+        /// Output JSON file (e.g. `proofs/production-baseline.json`).
+        #[arg(short, long)]
+        out: PathBuf,
+        /// Capture date string (`YYYY-MM-DD`).
+        #[arg(long, default_value = "2026-12-19")]
+        date: String,
+        /// Sample text strings to lock via HarfRust shaping (repeatable).
+        #[arg(long)]
+        shape: Vec<String>,
     },
     /// Emit JSON Schemas (`lilufo-document.schema.json` and `lilufo-ops.schema.json`).
     Schema {
@@ -263,15 +323,23 @@ fn run(cli: Cli) -> Result<(), String> {
             println!("applied batch; sha256={hash}");
             Ok(())
         }
-        Command::ExportDesignspace { input, out, style } => {
+        Command::ExportDesignspace {
+            input,
+            out,
+            style,
+            hoi_mode,
+        } => {
             let doc = load_path(&input)?;
-            let report = export_designspace(&doc, style.as_deref(), &out)?;
+            let report =
+                export_designspace_with_mode(&doc, style.as_deref(), &out, hoi_mode.into())?;
             println!(
-                "exported {} ({} masters, {} HOI peaks, {} glyphs)",
+                "exported {} ({} masters, {} HOI peaks, {} avar2 axes, {} glyphs, mode={:?})",
                 report.designspace_path.display(),
                 report.master_count,
                 report.hoi_peak_count,
-                report.glyph_count
+                report.avar2_axis_count,
+                report.glyph_count,
+                report.hoi_mode,
             );
             Ok(())
         }
@@ -279,41 +347,207 @@ fn run(cli: Cli) -> Result<(), String> {
             input,
             out,
             style,
+            hoi_mode,
             fontc,
+            fontmake,
             keep_designspace,
         } => {
             let doc = load_path(&input)?;
-            let temp_dir = keep_designspace.clone().unwrap_or_else(|| {
-                std::env::temp_dir().join(format!("lilufo-compile-{}", std::process::id()))
-            });
-            if keep_designspace.is_none() {
-                let _ = fs::remove_dir_all(&temp_dir);
+            let mode: HoiCompileMode = hoi_mode.into();
+            let compile_one = |m: HoiCompileMode,
+                               out_ttf: &PathBuf,
+                               ds_keep: Option<PathBuf>|
+             -> Result<(), String> {
+                let tag = match m {
+                    HoiCompileMode::Avar2Polynomial => "avar2",
+                    _ => "sampled",
+                };
+                let temp_dir = ds_keep.clone().unwrap_or_else(|| {
+                    std::env::temp_dir()
+                        .join(format!("lilufo-compile-{tag}-{}", std::process::id()))
+                });
+                if ds_keep.is_none() {
+                    let _ = fs::remove_dir_all(&temp_dir);
+                }
+                let report = export_designspace_with_mode(&doc, style.as_deref(), &temp_dir, m)?;
+                if let Some(parent) = out_ttf.parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                let status = if m == HoiCompileMode::Avar2Polynomial {
+                    ProcessCommand::new(&fontmake)
+                        .arg("-m")
+                        .arg(&report.designspace_path)
+                        .arg("-o")
+                        .arg("variable")
+                        .arg("--output-path")
+                        .arg(out_ttf)
+                        .status()
+                        .map_err(|e| format!("failed to launch {}: {e}", fontmake.display()))?
+                } else {
+                    ProcessCommand::new(&fontc)
+                        .arg(&report.designspace_path)
+                        .arg("--output-file")
+                        .arg(out_ttf)
+                        .status()
+                        .map_err(|e| format!("failed to launch {}: {e}", fontc.display()))?
+                };
+                if ds_keep.is_none() {
+                    let _ = fs::remove_dir_all(&temp_dir);
+                }
+                if !status.success() {
+                    return Err(format!("compiler exited with status {status}"));
+                }
+                let size_bytes = fs::metadata(out_ttf).map(|m| m.len()).unwrap_or(0);
+                println!(
+                    "compiled {} -> {} ({size_bytes} bytes, {} masters, {} HOI peaks, {} avar2 axes, {} glyphs, mode={:?})",
+                    input.display(),
+                    out_ttf.display(),
+                    report.master_count,
+                    report.hoi_peak_count,
+                    report.avar2_axis_count,
+                    report.glyph_count,
+                    report.hoi_mode,
+                );
+                Ok(())
+            };
+
+            match mode {
+                HoiCompileMode::Dual => {
+                    compile_one(HoiCompileMode::SampledGvar, &out, keep_designspace.clone())?;
+                    let stem = out.file_stem().and_then(|s| s.to_str()).unwrap_or("output");
+                    let avar2_out = out.with_file_name(format!("{stem}-avar2.ttf"));
+                    let avar2_keep = keep_designspace.map(|p| p.with_extension("avar2"));
+                    compile_one(HoiCompileMode::Avar2Polynomial, &avar2_out, avar2_keep)?;
+                }
+                other => compile_one(other, &out, keep_designspace)?,
             }
-            let report = export_designspace(&doc, style.as_deref(), &temp_dir)?;
+            Ok(())
+        }
+        Command::Verify {
+            binary,
+            baseline,
+            source,
+            allow_added_codepoints,
+            tolerance,
+            json,
+        } => {
+            let ttf_bytes = fs::read(&binary).map_err(|e| format!("{}: {e}", binary.display()))?;
+            let (baseline_doc, source_axes) = if baseline.is_dir()
+                || baseline
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.ends_with(".lilufo.json") || n.ends_with(".lilufo.jsonl"))
+            {
+                let doc = load_path(&baseline)?;
+                let pb = doc
+                    .proofs
+                    .as_ref()
+                    .and_then(|p| p.production_baseline.clone())
+                    .ok_or_else(|| {
+                        format!(
+                            "{} has no proofs/production-baseline.json",
+                            baseline.display()
+                        )
+                    })?;
+                (pb, doc.axes)
+            } else {
+                let text = fs::read_to_string(&baseline)
+                    .map_err(|e| format!("{}: {e}", baseline.display()))?;
+                let pb: ProductionBaseline = serde_json::from_str(&text)
+                    .map_err(|e| format!("{}: {e}", baseline.display()))?;
+                let axes = match &source {
+                    Some(src) => load_path(src)?.axes,
+                    None => None,
+                };
+                (pb, axes)
+            };
+            let mut allow_set = std::collections::BTreeSet::new();
+            for item in allow_added_codepoints
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let cp =
+                    parse_codepoint(item).ok_or_else(|| format!("invalid code point {item:?}"))?;
+                allow_set.insert(cp);
+            }
+            let report = verify_binary_against_baseline(
+                &ttf_bytes,
+                &baseline_doc,
+                source_axes.as_ref(),
+                &VerifyOptions {
+                    allow_added_codepoints: allow_set,
+                    tolerance,
+                },
+            )?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!(
+                    "{}: {} (vertical_metrics={}, cmap={} checked / {} allowed additions, advances={}, shaping={}, mismatches={})",
+                    binary.display(),
+                    if report.ok { "PASS" } else { "FAIL" },
+                    if report.vertical_metrics_ok {
+                        "OK"
+                    } else {
+                        "DRIFT"
+                    },
+                    report.cmap_checked,
+                    report.cmap_added_allowed,
+                    report.advances_checked,
+                    report.shaping_checked,
+                    report.mismatches.len(),
+                );
+                for m in &report.mismatches {
+                    println!(
+                        "  [{}] {}: expected {}, got {}",
+                        m.category, m.subject, m.expected, m.actual
+                    );
+                }
+            }
+            if !report.ok {
+                return Err("baseline verification failed".into());
+            }
+            Ok(())
+        }
+        Command::CaptureBaseline {
+            binary,
+            out,
+            date,
+            shape,
+        } => {
+            let ttf_bytes = fs::read(&binary).map_err(|e| format!("{}: {e}", binary.display()))?;
+            let shaping_inputs: Vec<_> = shape
+                .iter()
+                .enumerate()
+                .map(|(idx, text)| {
+                    (
+                        format!("sample_{idx}"),
+                        text.clone(),
+                        BTreeMap::new(),
+                        vec![],
+                    )
+                })
+                .collect();
+            let pb = capture_production_baseline(&ttf_bytes, &date, &[], &shaping_inputs)?;
             if let Some(parent) = out.parent()
                 && !parent.as_os_str().is_empty()
             {
                 fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
-            let status = ProcessCommand::new(&fontc)
-                .arg(&report.designspace_path)
-                .arg("--output-file")
-                .arg(&out)
-                .status()
-                .map_err(|e| format!("failed to launch {}: {e}", fontc.display()))?;
-            if keep_designspace.is_none() {
-                let _ = fs::remove_dir_all(&temp_dir);
-            }
-            if !status.success() {
-                return Err(format!("fontc exited with status {status}"));
-            }
+            fs::write(&out, to_canonical_json(&pb)?)
+                .map_err(|e| format!("{}: {e}", out.display()))?;
             println!(
-                "compiled {} -> {} ({} masters, {} HOI peaks, {} glyphs)",
-                input.display(),
+                "captured baseline {} -> {} ({} cmap entries, {} shaping checks)",
+                binary.display(),
                 out.display(),
-                report.master_count,
-                report.hoi_peak_count,
-                report.glyph_count
+                pb.cmap.len(),
+                pb.shaping.len(),
             );
             Ok(())
         }

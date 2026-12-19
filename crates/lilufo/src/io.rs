@@ -54,21 +54,31 @@ pub fn shard_for_glyph(name: &str, glyph: &Glyph, policy: ShardingPolicy) -> Str
         && let Some(cp) = first_cp
         && cp >= 0x3400
     {
-        return format!("u{:04X}", cp & !0xFF);
+        return format!("u{:04x}", cp & !0xFF);
     }
 
     if let Some(cp) = first_cp {
         return match cp {
             0x0021..=0x007E => "latn-ascii".to_owned(),
             0x00A0..=0x024F | 0x1E00..=0x1EFF => "latn-ext".to_owned(),
-            0x0300..=0x036F => "marks".to_owned(),
-            0x0370..=0x03FF => "grek".to_owned(),
-            0x0400..=0x052F => "cyrl".to_owned(),
-            0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF => "arab".to_owned(),
+            0x02B0..=0x036F => "marks".to_owned(),
+            0x0370..=0x03FF | 0x1F00..=0x1FFF => "grek".to_owned(),
+            0x0400..=0x052F | 0x2DE0..=0x2DFF | 0xA640..=0xA69F => "cyrl".to_owned(),
+            0x0590..=0x05FF => "hebr".to_owned(),
+            0x0600..=0x06FF
+            | 0x0750..=0x077F
+            | 0x08A0..=0x08FF
+            | 0xFB50..=0xFDFF
+            | 0xFE70..=0xFEFF => "arab".to_owned(),
+            0x0900..=0x097F => "deva".to_owned(),
+            0x0E00..=0x0E7F => "thai".to_owned(),
             0x2000..=0x2BFF => "punct-symbols".to_owned(),
             0x3040..=0x309F => "hrkt-hiragana".to_owned(),
             0x30A0..=0x30FF => "hrkt-katakana".to_owned(),
-            0x4E00..=0x9FFF => format!("hani-u{:04X}", cp & !0xFF),
+            0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF => {
+                format!("hang-u{:04x}", cp & !0xFF)
+            }
+            0x3400..=0x4DBF | 0x4E00..=0x9FFF => format!("hani-u{:04x}", cp & !0xFF),
             _ => glyph
                 .script
                 .as_deref()

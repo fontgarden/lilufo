@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::axes::CoordMap;
+use serde_json::Value;
+
+use super::axes::{CoordMap, LocationSpec};
 use super::glyph::Glyph;
 use super::kerning::KerningTable;
 
@@ -32,6 +34,38 @@ fn default_true() -> bool {
     true
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// Variable style-wide font metric sample lowered to OpenType `MVAR`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StyleMetricSample {
+    pub at: LocationSpec,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ascender: Option<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub descender: Option<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cap_height: Option<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_height: Option<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub underline_position: Option<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub underline_thickness: Option<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strikeout_position: Option<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strikeout_size: Option<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caret_offset: Option<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caret_slope_rise: Option<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caret_slope_run: Option<i16>,
+}
+
 /// Style-level header (`style.json`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct StyleInfo {
@@ -54,6 +88,27 @@ pub struct StyleInfo {
     pub underline_position: Option<i16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub underline_thickness: Option<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strikeout_position: Option<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strikeout_size: Option<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caret_offset: Option<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os2_fs_type: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os2_weight_class: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os2_width_class: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os2_panose: Option<[u8; 10]>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_fixed_pitch: bool,
+    /// Variable style-wide metric samples (`MVAR`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub metric_samples: Vec<StyleMetricSample>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extensions: BTreeMap<String, Value>,
 }
 
 /// Complete style payload (metadata, directional kerning tables, and glyph dictionary).

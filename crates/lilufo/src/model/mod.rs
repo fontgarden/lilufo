@@ -44,7 +44,7 @@ pub use proofs::{
     ProductionBaseline, ProofSpecimen, ProofsDocument, ShapedGlyphExpectation, ShapingAssertion,
 };
 pub use specimen::{SpecimenLine, SpecimenProvenance, SpecimenSheet, SpecimensDocument};
-pub use style::{StyleDocument, StyleInfo, VerticalMetrics};
+pub use style::{StyleDocument, StyleInfo, StyleMetricSample, VerticalMetrics};
 
 /// Complete logical `lilufo` font family document (supporting single-style shorthand and multi-style families).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

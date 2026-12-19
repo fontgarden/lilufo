@@ -1,0 +1,27 @@
+{
+  "font": {
+    "format": "lilufo",
+    "format_version": "0.1",
+    "family_name": "Invalid Axis Range",
+    "upm": 1000,
+    "version": [1, 0],
+    "license": {"spdx": "OFL-1.1"}
+  },
+  "axes": {
+    "axes": [{"tag": "wght", "name": "Weight", "min": 500, "default": 400, "max": 700}]
+  },
+  "style": {
+    "name": "Upright",
+    "vertical_metrics": {
+      "typo_ascender": 800,
+      "typo_descender": -200,
+      "typo_line_gap": 0,
+      "win_ascent": 900,
+      "win_descent": 250,
+      "hhea_ascender": 800,
+      "hhea_descender": -200,
+      "hhea_line_gap": 0
+    }
+  },
+  "glyphs": {}
+}

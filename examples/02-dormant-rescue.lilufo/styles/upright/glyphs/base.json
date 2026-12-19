@@ -2,11 +2,11 @@
   "format_shard": "glyphs",
   "glyphs": {
     "space": {
+      "unicodes": ["U+0020"],
       "category": "separator",
       "export": true,
-      "origin": {"at": "@regular", "contours": [], "sha256": "350b81c7173f47f2", "width": 260},
       "status": "locked",
-      "unicodes": ["U+0020"]
+      "origin": {"at": "@regular", "sha256": "350b81c7173f47f2", "width": 260, "contours": []}
     }
   }
 }

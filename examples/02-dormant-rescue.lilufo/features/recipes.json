@@ -1,7 +1,7 @@
 [
   {
     "generator": "mark_to_base",
-    "params": {"anchors": ["top", "bottom"]},
-    "version": 1
+    "version": 1,
+    "params": {"anchors": ["top", "bottom"]}
   }
 ]

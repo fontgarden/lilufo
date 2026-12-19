@@ -98,6 +98,31 @@ impl Axis {
         last[1] + (user - last[0])
     }
 
+    /// Map a design-space value back into user space through the inverse of `self.map`.
+    pub fn design_to_user(&self, design: f64) -> f64 {
+        if self.map.is_empty() {
+            return design;
+        }
+        let first = self.map[0];
+        if design <= first[1] {
+            return first[0] + (design - first[1]);
+        }
+        for pair in self.map.windows(2) {
+            let [x0, y0] = pair[0];
+            let [x1, y1] = pair[1];
+            if design <= y1 {
+                let span = y1 - y0;
+                return if span.abs() < f64::EPSILON {
+                    x0
+                } else {
+                    x0 + (design - y0) / span * (x1 - x0)
+                };
+            }
+        }
+        let last = self.map[self.map.len() - 1];
+        last[0] + (design - last[1])
+    }
+
     /// Normalize a user-space coordinate into `[-1.0, 1.0]` around `self.default`.
     pub fn normalize(&self, user: f64) -> f64 {
         let design = self.user_to_design(user);
@@ -121,6 +146,19 @@ impl Axis {
                 ((design - d_def) / span).clamp(0.0, 1.0)
             }
         }
+    }
+
+    /// Denormalize `[-1.0, 1.0]` back into user space via `design_to_user`.
+    pub fn denormalize(&self, norm: f64) -> f64 {
+        let d_min = self.user_to_design(self.min);
+        let d_def = self.user_to_design(self.default);
+        let d_max = self.user_to_design(self.max);
+        let design = if norm < 0.0 {
+            d_def + norm.clamp(-1.0, 0.0) * (d_def - d_min)
+        } else {
+            d_def + norm.clamp(0.0, 1.0) * (d_max - d_def)
+        };
+        self.design_to_user(design).clamp(self.min, self.max)
     }
 }
 
@@ -187,6 +225,42 @@ impl AxesDocument {
             .iter()
             .map(|axis| (axis.tag.clone(), axis.default))
             .collect()
+    }
+
+    /// Apply multi-axis `avar2` coupling rules in user space (spec §4.1 stage 3),
+    /// returning effective user-space coordinates clamped to each axis's `[min, max]`.
+    pub fn apply_avar2(&self, user_loc: &CoordMap) -> CoordMap {
+        if self.avar2.is_empty() {
+            return user_loc.clone();
+        }
+        let mut eff = user_loc.clone();
+        for rule in &self.avar2 {
+            let mut weight = 1.0;
+            for (axis_tag, &[min, peak, max]) in &rule.when {
+                let val = user_loc
+                    .get(axis_tag)
+                    .copied()
+                    .or_else(|| self.axis(axis_tag).map(|a| a.default))
+                    .unwrap_or(peak);
+                weight *= tent_scalar(min, peak, max, val);
+                if weight == 0.0 {
+                    break;
+                }
+            }
+            if weight.abs() < 1e-9 {
+                continue;
+            }
+            for (target_tag, &delta) in &rule.set {
+                if let Some(ax) = self.axis(target_tag) {
+                    let base = eff.get(target_tag).copied().unwrap_or(ax.default);
+                    eff.insert(
+                        target_tag.clone(),
+                        (base + weight * delta).clamp(ax.min, ax.max),
+                    );
+                }
+            }
+        }
+        eff
     }
 }
 

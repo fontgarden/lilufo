@@ -50,6 +50,9 @@ pub enum TrajectoryCurve {
         center: [f64; 2],
         /// `"cw"` or `"ccw"`.
         direction: String,
+        /// Optional explicit sweep angle in degrees (required when sweeping > 180 deg or full 360 deg where `P0 == P1`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sweep_deg: Option<f64>,
     },
 }
 
@@ -175,13 +178,21 @@ pub fn quad_to_cubic_controls(p0: [f64; 2], q: [f64; 2], p1: [f64; 2]) -> ([f64;
     (c1, c2)
 }
 
-/// Convert a circular arc from `p0` to `p1` around `center` into minimal-error cubic Bernstein controls.
-pub fn circular_arc_to_cubic(
+/// Resolve the signed angular sweep (radians) for a circular arc from `p0` to `p1` around `center`.
+///
+/// When `sweep_deg` is provided, it overrides endpoint angle inference so arcs > 180 deg and
+/// full 360 deg rotations (`p0 == p1`) evaluate unambiguously.
+pub fn circular_arc_sweep(
     p0: [f64; 2],
     p1: [f64; 2],
     center: [f64; 2],
     clockwise: bool,
-) -> ([f64; 2], [f64; 2], f64) {
+    sweep_deg: Option<f64>,
+) -> f64 {
+    if let Some(deg) = sweep_deg {
+        let mag = deg.abs().to_radians();
+        return if clockwise { -mag } else { mag };
+    }
     let v0 = [p0[0] - center[0], p0[1] - center[1]];
     let v1 = [p1[0] - center[0], p1[1] - center[1]];
     let a0 = v0[1].atan2(v0[0]);
@@ -196,11 +207,122 @@ pub fn circular_arc_to_cubic(
             sweep += std::f64::consts::TAU;
         }
     }
+    sweep
+}
+
+/// Convert a circular arc from `p0` to `p1` around `center` into minimal-error cubic Bernstein controls.
+pub fn circular_arc_to_cubic(
+    p0: [f64; 2],
+    p1: [f64; 2],
+    center: [f64; 2],
+    clockwise: bool,
+) -> ([f64; 2], [f64; 2], f64) {
+    let v0 = [p0[0] - center[0], p0[1] - center[1]];
+    let v1 = [p1[0] - center[0], p1[1] - center[1]];
+    let sweep = circular_arc_sweep(p0, p1, center, clockwise, None);
     let kappa = (4.0 / 3.0) * (sweep / 4.0).tan();
     // Tangent vectors perpendicular to radius vectors `v0` and `v1` in sweep direction.
     let c1 = [p0[0] - kappa * v0[1], p0[1] + kappa * v0[0]];
     let c2 = [p1[0] + kappa * v1[1], p1[1] - kappa * v1[0]];
     (c1, c2, sweep)
+}
+
+/// Evaluate exact nonlinear deviation from linear chord `p0 -> p1` along a circular arc of arbitrary
+/// sweep (including > 90 deg, 180 deg, and full 360 deg loops where `p0 == p1`).
+pub fn circular_arc_deviation(
+    p0: [f64; 2],
+    p1: [f64; 2],
+    center: [f64; 2],
+    clockwise: bool,
+    sweep_deg: Option<f64>,
+    s: f64,
+    s_perp: f64,
+) -> [f64; 2] {
+    let sweep = circular_arc_sweep(p0, p1, center, clockwise, sweep_deg);
+    if sweep.abs() <= std::f64::consts::FRAC_PI_2 + 1e-6 && sweep_deg.is_none() {
+        let (c1, c2, _) = circular_arc_to_cubic(p0, p1, center, clockwise);
+        let (dc1, dc2) = nonlinear_deviations(p0, c1, c2, p1);
+        return evaluate_multi_axis_deviation(dc1, dc2, s, s_perp);
+    }
+    let r0 = [p0[0] - center[0], p0[1] - center[1]];
+    let r1 = [p1[0] - center[0], p1[1] - center[1]];
+    let (sin_neg, cos_neg) = (-sweep).sin_cos();
+    let r1_unrot = [
+        cos_neg * r1[0] - sin_neg * r1[1],
+        sin_neg * r1[0] + cos_neg * r1[1],
+    ];
+    let r_interp = [
+        (1.0 - s) * r0[0] + s * r1_unrot[0],
+        (1.0 - s) * r0[1] + s * r1_unrot[1],
+    ];
+    let (sin_a, cos_a) = (s * sweep).sin_cos();
+    let p_arc = [
+        center[0] + cos_a * r_interp[0] - sin_a * r_interp[1],
+        center[1] + sin_a * r_interp[0] + cos_a * r_interp[1],
+    ];
+    let p_lin = [(1.0 - s) * p0[0] + s * p1[0], (1.0 - s) * p0[1] + s * p1[1]];
+    [
+        s_perp * (p_arc[0] - p_lin[0]),
+        s_perp * (p_arc[1] - p_lin[1]),
+    ]
+}
+
+/// Conservative sample-segment count for a circular arc of arbitrary sweep (spec §9.3).
+pub fn circular_arc_bound_samples(
+    p0: [f64; 2],
+    p1: [f64; 2],
+    center: [f64; 2],
+    clockwise: bool,
+    sweep_deg: Option<f64>,
+    timing: &TrajectoryTiming,
+    max_error_units: f64,
+) -> (f64, usize) {
+    let sweep = circular_arc_sweep(p0, p1, center, clockwise, sweep_deg);
+    if sweep.abs() <= std::f64::consts::FRAC_PI_2 + 1e-6 && sweep_deg.is_none() {
+        let (c1, c2, _) = circular_arc_to_cubic(p0, p1, center, clockwise);
+        return curvature_bound_samples(p0, c1, c2, p1, timing, max_error_units);
+    }
+    let r = (p0[0] - center[0])
+        .hypot(p0[1] - center[1])
+        .max((p1[0] - center[0]).hypot(p1[1] - center[1]));
+    let first = r * sweep.abs();
+    let second = r * sweep * sweep;
+    let (speed, accel) = timing.derivative_bounds();
+    let m = second * speed * speed + first * accel;
+    let tol = max_error_units.max(1e-4);
+    let n = (m / (8.0 * tol)).sqrt().ceil().max(4.0) as usize;
+    (m, n)
+}
+
+/// Compute Catmull-Rom cubic Hermite Bézier control points `(c1, c2)` on knot span `[u0, u1]`
+/// for normative `hoi_pass_through` samples (spec §9.1).
+pub fn catmull_rom_hermite_controls(
+    prev: Option<(f64, [f64; 2])>,
+    u0: f64,
+    p0: [f64; 2],
+    u1: f64,
+    p1: [f64; 2],
+    next: Option<(f64, [f64; 2])>,
+) -> ([f64; 2], [f64; 2]) {
+    let h = u1 - u0;
+    if h.abs() < 1e-9 {
+        return (p0, p1);
+    }
+    let m0 = match prev {
+        Some((up, pp)) if (u1 - up).abs() > 1e-9 => {
+            [(p1[0] - pp[0]) / (u1 - up), (p1[1] - pp[1]) / (u1 - up)]
+        }
+        _ => [(p1[0] - p0[0]) / h, (p1[1] - p0[1]) / h],
+    };
+    let m1 = match next {
+        Some((un, pn)) if (un - u0).abs() > 1e-9 => {
+            [(pn[0] - p0[0]) / (un - u0), (pn[1] - p0[1]) / (un - u0)]
+        }
+        _ => [(p1[0] - p0[0]) / h, (p1[1] - p0[1]) / h],
+    };
+    let c1 = [p0[0] + (h / 3.0) * m0[0], p0[1] + (h / 3.0) * m0[1]];
+    let c2 = [p1[0] - (h / 3.0) * m1[0], p1[1] - (h / 3.0) * m1[1]];
+    (c1, c2)
 }
 
 /// Pure nonlinear control deviations `(DeltaC1, DeltaC2)` relative to the chord trisection points.

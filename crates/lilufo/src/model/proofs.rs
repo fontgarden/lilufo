@@ -39,7 +39,16 @@ pub struct ProductionBaseline {
     /// SHA-256 of the served binary this baseline was captured from.
     pub served_ttf_sha256: String,
     pub captured_date: String,
+    /// Optional style key in multi-style families (defaults to `"default"` or `"upright"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
     pub vertical_metrics: VerticalMetrics,
+    /// Optional per-style locked vertical metrics for multi-style families (`upright`, `italic`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub style_vertical_metrics: BTreeMap<String, VerticalMetrics>,
+    /// Optional SHA-256 digest of the canonical `STAT` table specification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stat_digest: Option<String>,
     /// Expected Unicode scalar -> glyph name mappings (`U+0041` -> `"A"`).
     #[serde(default)]
     pub cmap: BTreeMap<String, String>,

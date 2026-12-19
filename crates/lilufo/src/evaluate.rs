@@ -6,11 +6,13 @@ use kurbo::{BezPath, Point};
 
 use crate::model::axes::tent_scalar;
 use crate::model::hoi::{
-    HandlePolicy, TrajectoryCurve, TrajectoryFrame, chord_to_world, circular_arc_to_cubic,
-    evaluate_multi_axis_deviation, nonlinear_deviations, quad_to_cubic_controls,
+    HandlePolicy, TrajectoryCurve, TrajectoryFrame, catmull_rom_hermite_controls, chord_to_world,
+    circular_arc_deviation, evaluate_multi_axis_deviation, nonlinear_deviations,
+    quad_to_cubic_controls,
 };
 use crate::model::{
-    AxesDocument, Contour, CoordMap, Document, Glyph, KerningTable, Sample, Segment, VarcComponent,
+    AxesDocument, Contour, CoordMap, Document, Glyph, KerningTable, Sample, SampleInterpolation,
+    Segment, VarcComponent,
 };
 
 /// Raw evaluated coordinate rows (`contour_id -> segment_key -> [[x, y], ...]`).
@@ -472,14 +474,42 @@ fn evaluate_glyph_inner(
     axes: Option<&AxesDocument>,
     at: &CoordMap,
 ) -> Result<EvaluatedGlyph, String> {
+    // Stage 1: Default completion.
     let origin_loc = glyph.origin.at.resolve(axes)?;
-    let mut query = axes.map(AxesDocument::default_location).unwrap_or_default();
+    let mut raw_query = axes.map(AxesDocument::default_location).unwrap_or_default();
     for (k, v) in &origin_loc {
-        query.insert(k.clone(), *v);
+        raw_query.insert(k.clone(), *v);
     }
     for (k, v) in at {
-        query.insert(k.clone(), *v);
+        raw_query.insert(k.clone(), *v);
     }
+
+    // Stages 2 & 3: avar1 normalization + multi-axis avar2 coupling -> effective query.
+    let query = match axes {
+        Some(axes_doc) => axes_doc.apply_avar2(&raw_query),
+        None => raw_query,
+    };
+
+    // Stage 4: Topological variant substitution (`when` condition boxes).
+    if let Some(variant) = glyph.variants.iter().find(|v| {
+        !v.when.is_empty()
+            && v.when.iter().all(|(axis_tag, &[min, max])| {
+                let val = query
+                    .get(axis_tag)
+                    .copied()
+                    .or_else(|| axes.and_then(|a| a.axis(axis_tag)).map(|a| a.default))
+                    .unwrap_or(0.0);
+                val >= min - 1e-9 && val <= max + 1e-9
+            })
+    }) {
+        let mut switched = glyph.clone();
+        switched.origin = variant.origin.clone();
+        switched.samples = variant.samples.clone();
+        switched.trajectories = variant.trajectories.clone();
+        switched.variants.clear();
+        return evaluate_glyph_inner(&switched, axes, &query);
+    }
+
     let query_norm = normalize_location(axes, &origin_loc, &query);
 
     let origin_state = MasterState::from_origin(glyph);
@@ -548,7 +578,7 @@ fn evaluate_glyph_inner(
     let mut width = current.width;
     let mut anchors = current.anchors;
     let mut coords = current.rows;
-    let components: Vec<VarcComponent> = glyph
+    let mut components: Vec<VarcComponent> = glyph
         .origin
         .components
         .iter()
@@ -560,6 +590,23 @@ fn evaluate_glyph_inner(
             c
         })
         .collect();
+
+    // Stage 5b: Smooth `hoi_pass_through` Catmull-Rom cubic Hermite nonlinear deviation
+    // across ordered 1D knot chains containing one or more `HoiPassThrough` full samples.
+    let has_pass_through = glyph
+        .samples
+        .iter()
+        .any(|s| s.interpolation == SampleInterpolation::HoiPassThrough);
+    if has_pass_through {
+        apply_hoi_pass_through(
+            glyph,
+            axes,
+            &origin_loc,
+            &full_states,
+            &query_norm,
+            &mut coords,
+        );
+    }
 
     // 2. Apply sparse regional `deltas` using explicit user-space tents or normalized default tents.
     for sample in sparse_samples {
@@ -591,7 +638,7 @@ fn evaluate_glyph_inner(
         }
     }
 
-    // 3. Apply multi-axis Higher-Order Interpolation (HOI) nonlinear deviations.
+    // 3. Apply multi-axis Higher-Order Interpolation (HOI) nonlinear deviations (spec §4.1 stage 7).
     for traj in &glyph.trajectories {
         if traj.suspended.is_some() {
             continue;
@@ -604,7 +651,19 @@ fn evaluate_glyph_inner(
             continue;
         }
         let q_val = query.get(&traj.axis).copied().unwrap_or(a0);
-        let t = (q_val - a0) / (a1 - a0);
+        // Evaluate span progress `t` in post-avar1 normalized space when axis metadata is present.
+        let t = if let Some(ax) = axes.and_then(|a| a.axis(&traj.axis)) {
+            let n0 = ax.normalize(a0);
+            let n1 = ax.normalize(a1);
+            let nq = ax.normalize(q_val);
+            if (n1 - n0).abs() < 1e-9 {
+                (q_val - a0) / (a1 - a0)
+            } else {
+                (nq - n0) / (n1 - n0)
+            }
+        } else {
+            (q_val - a0) / (a1 - a0)
+        };
         if t <= 0.0 || t >= 1.0 {
             continue;
         }
@@ -625,48 +684,78 @@ fn evaluate_glyph_inner(
         let mut loc_upper = query.clone();
         loc_upper.insert(traj.axis.clone(), a1);
 
-        let base_p0 = evaluate_linear_nodes(glyph, axes, &loc_lower)?;
-        let base_p1 = evaluate_linear_nodes(glyph, axes, &loc_upper)?;
+        let eval_p0 = evaluate_linear_glyph(glyph, axes, &loc_lower)?;
+        let eval_p1 = evaluate_linear_glyph(glyph, axes, &loc_upper)?;
+        let base_p0 = collect_target_positions(&eval_p0);
+        let base_p1 = collect_target_positions(&eval_p1);
 
         match &traj.curve {
             TrajectoryCurve::QuadraticBezier { controls } => {
-                for (target, ctrl) in controls {
-                    let (Some(&p0), Some(&p1)) = (base_p0.get(target), base_p1.get(target)) else {
-                        continue;
-                    };
-                    let q_world = match traj.frame {
-                        TrajectoryFrame::World => *ctrl,
-                        TrajectoryFrame::Chord => chord_to_world(p0, p1, *ctrl),
-                    };
-                    let (c1, c2) = quad_to_cubic_controls(p0, q_world, p1);
-                    let (dc1, dc2) = nonlinear_deviations(p0, c1, c2, p1);
-                    let dev = evaluate_multi_axis_deviation(dc1, dc2, s, s_perp);
-                    let carry = traj.handle_policy != HandlePolicy::Explicit;
-                    apply_node_delta(&glyph.origin.contours, &mut coords, target, dev, carry);
+                for (pattern, ctrl) in controls {
+                    let matched = expand_target_keys(pattern, &base_p0);
+                    for target in matched {
+                        let (Some(&p0), Some(&p1)) = (base_p0.get(&target), base_p1.get(&target))
+                        else {
+                            continue;
+                        };
+                        let q_world = match traj.frame {
+                            TrajectoryFrame::World => *ctrl,
+                            TrajectoryFrame::Chord => chord_to_world(p0, p1, *ctrl),
+                        };
+                        let (c1, c2) = quad_to_cubic_controls(p0, q_world, p1);
+                        let (dc1, dc2) = nonlinear_deviations(p0, c1, c2, p1);
+                        let dev = evaluate_multi_axis_deviation(dc1, dc2, s, s_perp);
+                        let carry = traj.handle_policy != HandlePolicy::Explicit;
+                        apply_trajectory_delta(
+                            &glyph.origin.contours,
+                            &mut coords,
+                            &mut anchors,
+                            &mut components,
+                            &target,
+                            dev,
+                            carry,
+                        );
+                    }
                 }
             }
             TrajectoryCurve::CubicBezier { controls } => {
-                for (target, [ctrl1, ctrl2]) in controls {
-                    let (Some(&p0), Some(&p1)) = (base_p0.get(target), base_p1.get(target)) else {
-                        continue;
-                    };
-                    let (c1, c2) = match traj.frame {
-                        TrajectoryFrame::World => (*ctrl1, *ctrl2),
-                        TrajectoryFrame::Chord => (
-                            chord_to_world(p0, p1, *ctrl1),
-                            chord_to_world(p0, p1, *ctrl2),
-                        ),
-                    };
-                    let (dc1, dc2) = nonlinear_deviations(p0, c1, c2, p1);
-                    let dev = evaluate_multi_axis_deviation(dc1, dc2, s, s_perp);
-                    let carry = traj.handle_policy != HandlePolicy::Explicit;
-                    apply_node_delta(&glyph.origin.contours, &mut coords, target, dev, carry);
+                for (pattern, [ctrl1, ctrl2]) in controls {
+                    let matched = expand_target_keys(pattern, &base_p0);
+                    for target in matched {
+                        let (Some(&p0), Some(&p1)) = (base_p0.get(&target), base_p1.get(&target))
+                        else {
+                            continue;
+                        };
+                        let (c1, c2) = match traj.frame {
+                            TrajectoryFrame::World => (*ctrl1, *ctrl2),
+                            TrajectoryFrame::Chord => (
+                                chord_to_world(p0, p1, *ctrl1),
+                                chord_to_world(p0, p1, *ctrl2),
+                            ),
+                        };
+                        let (dc1, dc2) = nonlinear_deviations(p0, c1, c2, p1);
+                        let dev = evaluate_multi_axis_deviation(dc1, dc2, s, s_perp);
+                        let carry = traj.handle_policy != HandlePolicy::Explicit;
+                        apply_trajectory_delta(
+                            &glyph.origin.contours,
+                            &mut coords,
+                            &mut anchors,
+                            &mut components,
+                            &target,
+                            dev,
+                            carry,
+                        );
+                    }
                 }
             }
-            TrajectoryCurve::CircularArc { center, direction } => {
+            TrajectoryCurve::CircularArc {
+                center,
+                direction,
+                sweep_deg,
+            } => {
                 let clockwise = direction == "cw";
-                let rows_p0 = evaluate_linear_rows(glyph, axes, &loc_lower)?;
-                let rows_p1 = evaluate_linear_rows(glyph, axes, &loc_upper)?;
+                let rows_p0 = &eval_p0.contour_rows;
+                let rows_p1 = &eval_p1.contour_rows;
                 for contour in &glyph.origin.contours {
                     let Some(cur_rows) = coords.get_mut(&contour.id) else {
                         continue;
@@ -687,13 +776,40 @@ fn evaluate_glyph_inner(
                             (cur_rows.get_mut(key), r0.get(key), r1.get(key))
                         {
                             for ((cur, &p0), &p1) in pts_cur.iter_mut().zip(pts0).zip(pts1) {
-                                let (c1, c2, _sweep) =
-                                    circular_arc_to_cubic(p0, p1, *center, clockwise);
-                                let (dc1, dc2) = nonlinear_deviations(p0, c1, c2, p1);
-                                let dev = evaluate_multi_axis_deviation(dc1, dc2, s, s_perp);
+                                let dev = circular_arc_deviation(
+                                    p0, p1, *center, clockwise, *sweep_deg, s, s_perp,
+                                );
                                 cur[0] += dev[0];
                                 cur[1] += dev[1];
                             }
+                        }
+                    }
+                }
+                for (aname, pos) in &mut anchors {
+                    let addr = format!("anchor:{aname}");
+                    if matches_any_pattern(&addr, &traj.targets)
+                        && let (Some(&p0), Some(&p1)) = (base_p0.get(&addr), base_p1.get(&addr))
+                    {
+                        let dev = circular_arc_deviation(
+                            p0, p1, *center, clockwise, *sweep_deg, s, s_perp,
+                        );
+                        pos[0] += dev[0];
+                        pos[1] += dev[1];
+                    }
+                }
+                for comp in &mut components {
+                    let addr = format!("component:{}", comp.id);
+                    if matches_any_pattern(&addr, &traj.targets)
+                        && let (Some(&p0), Some(&p1)) = (base_p0.get(&addr), base_p1.get(&addr))
+                    {
+                        let dev = circular_arc_deviation(
+                            p0, p1, *center, clockwise, *sweep_deg, s, s_perp,
+                        );
+                        comp.translate[0] += dev[0];
+                        comp.translate[1] += dev[1];
+                        if let Some(m) = comp.affine.as_mut() {
+                            m[4] += dev[0];
+                            m[5] += dev[1];
                         }
                     }
                 }
@@ -722,32 +838,162 @@ fn evaluate_glyph_inner(
     })
 }
 
-fn evaluate_linear_nodes(
+fn evaluate_linear_glyph(
     glyph: &Glyph,
     axes: Option<&AxesDocument>,
     at: &CoordMap,
-) -> Result<BTreeMap<String, [f64; 2]>, String> {
+) -> Result<EvaluatedGlyph, String> {
     let mut temp = glyph.clone();
     temp.trajectories.clear();
-    let eval = evaluate_glyph_inner(&temp, axes, at)?;
-    let mut map = BTreeMap::new();
-    for contour in eval.contours {
-        for (nid, pos) in contour.nodes {
-            map.insert(format!("{}.{nid}", contour.id), pos);
-        }
-    }
-    Ok(map)
+    temp.variants.clear();
+    evaluate_glyph_inner(&temp, axes, at)
 }
 
-fn evaluate_linear_rows(
+fn collect_target_positions(eval: &EvaluatedGlyph) -> BTreeMap<String, [f64; 2]> {
+    let mut map = BTreeMap::new();
+    for contour in &eval.contours {
+        for (nid, pos) in &contour.nodes {
+            map.insert(format!("{}.{nid}", contour.id), *pos);
+        }
+    }
+    for (aname, pos) in &eval.anchors {
+        map.insert(format!("anchor:{aname}"), *pos);
+    }
+    for comp in &eval.components {
+        map.insert(format!("component:{}", comp.id), comp.translate);
+    }
+    map
+}
+
+fn expand_target_keys(pattern: &str, positions: &BTreeMap<String, [f64; 2]>) -> Vec<String> {
+    if let Some(prefix) = pattern.strip_suffix('*') {
+        positions
+            .keys()
+            .filter(|k| k.starts_with(prefix))
+            .cloned()
+            .collect()
+    } else {
+        vec![pattern.to_owned()]
+    }
+}
+
+fn apply_trajectory_delta(
+    contours: &[Contour],
+    coords: &mut BTreeMap<String, BTreeMap<String, Vec<[f64; 2]>>>,
+    anchors: &mut BTreeMap<String, [f64; 2]>,
+    components: &mut [VarcComponent],
+    target: &str,
+    delta: [f64; 2],
+    carry_handles: bool,
+) {
+    if let Some(aname) = target.strip_prefix("anchor:") {
+        if let Some(pos) = anchors.get_mut(aname) {
+            pos[0] += delta[0];
+            pos[1] += delta[1];
+        }
+        return;
+    }
+    if let Some(cid) = target.strip_prefix("component:") {
+        if let Some(comp) = components.iter_mut().find(|c| c.id == cid) {
+            comp.translate[0] += delta[0];
+            comp.translate[1] += delta[1];
+            if let Some(m) = comp.affine.as_mut() {
+                m[4] += delta[0];
+                m[5] += delta[1];
+            }
+        }
+        return;
+    }
+    apply_node_delta(contours, coords, target, delta, carry_handles);
+}
+
+/// Apply normative Catmull-Rom cubic Hermite smooth deviation along any 1D axis chain
+/// containing one or more `SampleInterpolation::HoiPassThrough` full samples (spec §9.1).
+fn apply_hoi_pass_through(
     glyph: &Glyph,
     axes: Option<&AxesDocument>,
-    at: &CoordMap,
-) -> Result<ContourRows, String> {
-    let mut temp = glyph.clone();
-    temp.trajectories.clear();
-    let eval = evaluate_glyph_inner(&temp, axes, at)?;
-    Ok(eval.contour_rows)
+    origin_loc: &CoordMap,
+    full_states: &[MasterState],
+    query_norm: &NormalizedLoc,
+    coords: &mut ContourRows,
+) {
+    let mut active_axes: BTreeSet<String> = BTreeSet::new();
+    for sample in &glyph.samples {
+        if sample.interpolation == SampleInterpolation::HoiPassThrough
+            && let Ok(loc) = sample.at.resolve(axes)
+        {
+            let norm = normalize_location(axes, origin_loc, &loc);
+            if norm.len() == 1
+                && let Some((ax, _)) = norm.iter().next()
+            {
+                active_axes.insert(ax.clone());
+            }
+        }
+    }
+
+    for axis_tag in active_axes {
+        let q_u = query_norm.get(&axis_tag).copied().unwrap_or(0.0);
+        // Gather all states lying strictly along this single axis (other normalized coords == 0).
+        let mut knots: Vec<(f64, &MasterState)> = full_states
+            .iter()
+            .filter(|st| {
+                st.norm
+                    .iter()
+                    .all(|(k, &v)| k == &axis_tag || v.abs() < 1e-6)
+            })
+            .map(|st| (st.norm.get(&axis_tag).copied().unwrap_or(0.0), st))
+            .collect();
+        if knots.len() < 3 {
+            continue;
+        }
+        knots.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+        // Find active span `[u_k, u_{k+1}]` containing `q_u`.
+        let Some(k) =
+            (0..knots.len() - 1).find(|&i| q_u > knots[i].0 + 1e-9 && q_u < knots[i + 1].0 - 1e-9)
+        else {
+            continue;
+        };
+        let (u0, st0) = knots[k];
+        let (u1, st1) = knots[k + 1];
+        let s = (q_u - u0) / (u1 - u0);
+
+        for (cid, rows0) in &st0.rows {
+            let (Some(rows1), Some(cur_rows)) = (st1.rows.get(cid), coords.get_mut(cid)) else {
+                continue;
+            };
+            for (key, pts0) in rows0 {
+                let (Some(pts1), Some(cur_pts)) = (rows1.get(key), cur_rows.get_mut(key)) else {
+                    continue;
+                };
+                for idx in 0..cur_pts.len() {
+                    let p0 = pts0[idx];
+                    let p1 = pts1[idx];
+                    let prev = k.checked_sub(1).and_then(|pi| {
+                        knots[pi]
+                            .1
+                            .rows
+                            .get(cid)
+                            .and_then(|r| r.get(key))
+                            .and_then(|pts| pts.get(idx))
+                            .map(|&p| (knots[pi].0, p))
+                    });
+                    let next = knots.get(k + 2).and_then(|(un, stn)| {
+                        stn.rows
+                            .get(cid)
+                            .and_then(|r| r.get(key))
+                            .and_then(|pts| pts.get(idx))
+                            .map(|&p| (*un, p))
+                    });
+                    let (c1, c2) = catmull_rom_hermite_controls(prev, u0, p0, u1, p1, next);
+                    let (dc1, dc2) = nonlinear_deviations(p0, c1, c2, p1);
+                    let dev = evaluate_multi_axis_deviation(dc1, dc2, s, 1.0);
+                    cur_pts[idx][0] += dev[0];
+                    cur_pts[idx][1] += dev[1];
+                }
+            }
+        }
+    }
 }
 
 fn sparse_sample_scalar(

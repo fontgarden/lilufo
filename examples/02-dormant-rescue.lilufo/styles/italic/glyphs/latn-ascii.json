@@ -2,14 +2,20 @@
   "format_shard": "glyphs",
   "glyphs": {
     "H": {
+      "unicodes": ["U+0048"],
+      "script": "latn",
       "category": "letter",
       "export": true,
+      "status": "approved",
       "origin": {
         "at": "@regular",
+        "sha256": "760d9dc71ef683e8",
+        "width": 712,
         "contours": [
           {
             "id": "c0",
             "role": "outer",
+            "winding": "ccw",
             "segments": [
               ["M", "n0", [60, 0]],
               ["L", "n1", [148, 0]],
@@ -24,16 +30,10 @@
               ["L", "n10", [284, 700]],
               ["L", "n11", [196, 700]],
               ["Z"]
-            ],
-            "winding": "ccw"
+            ]
           }
-        ],
-        "sha256": "760d9dc71ef683e8",
-        "width": 712
-      },
-      "script": "latn",
-      "status": "approved",
-      "unicodes": ["U+0048"]
+        ]
+      }
     }
   }
 }

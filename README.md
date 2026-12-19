@@ -50,13 +50,15 @@ cargo run --bin lilufo -- eval examples/01-hoi-kinetic.lilufo.json --glyph o --a
 cargo run --bin lilufo -- eval examples/01-hoi-kinetic.lilufo.json --glyph plus --at ROT1=45
 ```
 
-Convert losslessly between Single-File Quickstart, Semantic Block Sharded Directory, and Streaming JSONL, lower to DesignSpace + UFO, or compile straight to a variable OpenType `.ttf` via `fontc`:
+Convert losslessly between Single-File Quickstart, Semantic Block Sharded Directory, and Streaming JSONL, lower to DesignSpace + UFO, compile dual OpenType binaries (`sampled-gvar` via `fontc` and exact `avar2-polynomial` via `fontmake`), or verify a compiled `.ttf` against a dormant production baseline using Fontations (`skrifa` + `harfrust`):
 
 ```sh
 cargo run --bin lilufo -- split examples/01-hoi-kinetic.lilufo.json -o /tmp/hoi.lilufo
-cargo run --bin lilufo -- pack examples/02-dormant-rescue.lilufo -o /tmp/rescue.lilufo.jsonl --format jsonl
-cargo run --bin lilufo -- export-designspace examples/01-hoi-kinetic.lilufo.json -o /tmp/hoi-ds
-cargo run --bin lilufo -- compile examples/01-hoi-kinetic.lilufo.json -o /tmp/hoi.ttf
+cargo run --bin lilufo -- pack examples/02-dormant-rescue.lilufo -o /tmp/rescue.lilufo.jsonl
+cargo run --bin lilufo -- export-designspace examples/01-hoi-kinetic.lilufo.json -o /tmp/hoi-ds --hoi-mode avar2-polynomial
+cargo run --bin lilufo -- compile examples/01-hoi-kinetic.lilufo.json -o /tmp/hoi.ttf --hoi-mode dual
+cargo run --bin lilufo -- verify /tmp/rescue.ttf --baseline examples/02-dormant-rescue.lilufo --allow-added-codepoints U+20C1
+cargo run --bin lilufo -- capture-baseline served.ttf -o proofs/production-baseline.json --shape "AVATAR 2027"
 cargo run --bin lilufo -- fmt examples/03-enormous-revival.lilufo
 cargo run --bin lilufo -- schema --out spec/schemas
 ```
@@ -90,11 +92,13 @@ python3 tools/import_designspace.py path/to/Family.designspace -o path/to/Family
 
 ## Repository layout
 
-- [`spec/v0.1.md`](spec/v0.1.md): Normative `v0.1` draft specification (package profiles, canonical JSON serialization, variation field, HOI math and lowering, `VARC`, `design.json`, dormant baseline locks, specimen calibration, and agent edit protocol).
+- [`spec/v0.1.md`](spec/v0.1.md): Normative `v0.1` draft specification (package profiles, canonical JSON serialization, 7-stage variation pipeline, HOI math and dual lowering, `VARC`, `design.json`, dormant baseline locks, specimen calibration, conformance levels, and agent edit protocol).
 - [`spec/schemas/`](spec/schemas): Machine-readable JSON Schemas (`lilufo-document.schema.json` and `lilufo-ops.schema.json`) generated directly from the Rust data model.
+- [`conformance/`](conformance): Language-agnostic negative validation fixtures and golden numerical HOI evaluation vectors.
+- [`MIGRATION.md`](MIGRATION.md): Google Fonts adoption path and real-world 629-glyph `Blocksync` & `Blocksync-HOI` (`sampled_gvar` vs. `avar` v2) benchmarks.
 - [`spec/examples/minimal.lilufo.json`](spec/examples/minimal.lilufo.json): Self-contained Single-File Quickstart reference example.
-- [`crates/lilufo/`](crates/lilufo): Safe Rust (`#![forbid(unsafe_code)]`) data model, canonical formatter, isomorphic I/O, validator, HOI variation evaluator, and `base_sha256`-guarded semantic ops engine.
-- [`crates/lilufo-cli/`](crates/lilufo-cli): `lilufo` command-line tool (`check`, `fmt`, `split`, `pack`, `eval`, `apply`, `schema`).
+- [`crates/lilufo/`](crates/lilufo): Safe Rust (`#![forbid(unsafe_code)]`) data model, schema-ordered canonical formatter + RFC 8785 JCS hasher, isomorphic I/O, validator, 7-stage HOI variation evaluator, dual `sampled_gvar` / `avar2_polynomial` exporter, Fontations (`skrifa` + `harfrust`) baseline verifier, and `base_sha256`-guarded semantic ops engine.
+- [`crates/lilufo-cli/`](crates/lilufo-cli): `lilufo` command-line tool (`check`, `fmt`, `split`, `pack`, `eval`, `apply`, `export-designspace`, `compile`, `verify`, `capture-baseline`, `schema`).
 - [`examples/`](examples): Validated demonstration fonts for HOI, dormant Google Fonts catalog maintenance, and specimen-to-OpenType revival.
 - [`research/ARCHITECTURE.md`](research/ARCHITECTURE.md): Deep architectural research, format audits, Google Fonts migration gates, Gemini/Antigravity mechanics, and pre-implementation findings.
 - [`DECISIONS.md`](DECISIONS.md): Architectural decision log (D1–D10).

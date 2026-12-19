@@ -1,18 +1,18 @@
 {
-  "continuity_default": "g2",
   "format_version": "0.1",
-  "grid": {"allow_off_grid_handles": true, "modulus": 1},
   "provenance": "extracted_on_migration",
+  "grid": {"modulus": 1, "allow_off_grid_handles": true},
+  "continuity_default": "g2",
   "scripts": {
     "latn": {
       "controls": ["H", "O"],
-      "stems": {
-        "@bold": {"h_stem": [124, 6], "v_stem": [148, 6]},
-        "@regular": {"h_stem": [76, 4], "v_stem": [88, 4]}
-      },
       "zones": {
-        "baseline": {"overshoot": -12, "y": 0},
-        "cap_height": {"overshoot": 12, "y": 700}
+        "baseline": {"y": 0, "overshoot": -12},
+        "cap_height": {"y": 700, "overshoot": 12}
+      },
+      "stems": {
+        "@bold": {"v_stem": [148, 6], "h_stem": [124, 6]},
+        "@regular": {"v_stem": [88, 4], "h_stem": [76, 4]}
       }
     }
   }

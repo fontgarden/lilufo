@@ -1,19 +1,19 @@
 {
-  "continuity_default": "g2",
   "format_version": "0.1",
-  "grid": {"allow_off_grid_handles": false, "modulus": 2},
   "provenance": "authored",
+  "grid": {"modulus": 2, "allow_off_grid_handles": false},
+  "continuity_default": "g2",
   "scripts": {
     "latn": {
       "controls": ["E", "O", "n", "o"],
-      "stems": {
-        "@display_72pt": {"h_stem": [24, 2], "hairline": [14, 2], "v_stem": [84, 4]},
-        "@title_60pt": {"h_stem": [28, 2], "hairline": [18, 2], "v_stem": [86, 4]}
-      },
       "zones": {
-        "baseline": {"overshoot": -12, "y": 0},
-        "cap_height": {"overshoot": 12, "y": 760},
-        "x_height": {"overshoot": 12, "y": 504}
+        "baseline": {"y": 0, "overshoot": -12},
+        "cap_height": {"y": 760, "overshoot": 12},
+        "x_height": {"y": 504, "overshoot": 12}
+      },
+      "stems": {
+        "@display_72pt": {"v_stem": [84, 4], "h_stem": [24, 2], "hairline": [14, 2]},
+        "@title_60pt": {"v_stem": [86, 4], "h_stem": [28, 2], "hairline": [18, 2]}
       }
     }
   }

@@ -1,17 +1,17 @@
 {
-  "axis_pins": {"ital": 1},
-  "italic_angle": -11,
   "name": "Italic",
+  "italic_angle": -11,
+  "axis_pins": {"ital": 1},
   "vertical_metrics": {
-    "hhea_ascender": 820,
-    "hhea_descender": -220,
-    "hhea_line_gap": 0,
     "locked": true,
+    "use_typo_metrics": true,
     "typo_ascender": 820,
     "typo_descender": -220,
     "typo_line_gap": 0,
-    "use_typo_metrics": true,
     "win_ascent": 1020,
-    "win_descent": 260
+    "win_descent": 260,
+    "hhea_ascender": 820,
+    "hhea_descender": -220,
+    "hhea_line_gap": 0
   }
 }

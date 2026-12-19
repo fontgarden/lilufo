@@ -1017,6 +1017,12 @@
             "null"
           ]
         },
+        "sort_key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "status": {
           "$ref": "#/$defs/GlyphStatus",
           "default": "draft"
@@ -1363,6 +1369,12 @@
         "at": {
           "$ref": "#/$defs/LocationSpec"
         },
+        "bsb_expr": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "components": {
           "type": "array",
           "items": {
@@ -1386,6 +1398,10 @@
             "$ref": "#/$defs/Contour"
           }
         },
+        "extensions": {
+          "type": "object",
+          "additionalProperties": true
+        },
         "lsb_expr": {
           "type": [
             "string",
@@ -1399,6 +1415,12 @@
           ]
         },
         "sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tsb_expr": {
           "type": [
             "string",
             "null"
@@ -1476,6 +1498,27 @@
           "default": [],
           "items": {
             "$ref": "#/$defs/ShapingAssertion"
+          }
+        },
+        "stat_digest": {
+          "description": "Optional SHA-256 digest of the canonical `STAT` table specification.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "style": {
+          "description": "Optional style key in multi-style families (defaults to `\"default\"` or `\"upright\"`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "style_vertical_metrics": {
+          "description": "Optional per-style locked vertical metrics for multi-style families (`upright`, `italic`).",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/VerticalMetrics"
           }
         },
         "vertical_metrics": {
@@ -1649,6 +1692,10 @@
               "type": "null"
             }
           ]
+        },
+        "extensions": {
+          "type": "object",
+          "additionalProperties": true
         },
         "id": {
           "type": "string"
@@ -2259,6 +2306,15 @@
           "maximum": 32767,
           "minimum": -32768
         },
+        "caret_offset": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768
+        },
         "descender": {
           "type": [
             "integer",
@@ -2268,13 +2324,86 @@
           "maximum": 32767,
           "minimum": -32768
         },
+        "extensions": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "is_fixed_pitch": {
+          "type": "boolean"
+        },
         "italic_angle": {
           "type": "number",
           "format": "double",
           "default": 0.0
         },
+        "metric_samples": {
+          "description": "Variable style-wide metric samples (`MVAR`).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StyleMetricSample"
+          }
+        },
         "name": {
           "type": "string"
+        },
+        "os2_fs_type": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "os2_panose": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "integer",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0
+          },
+          "maxItems": 10,
+          "minItems": 10
+        },
+        "os2_weight_class": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "os2_width_class": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "strikeout_position": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768
+        },
+        "strikeout_size": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768
         },
         "underline_position": {
           "type": [
@@ -2310,6 +2439,117 @@
       "required": [
         "name",
         "vertical_metrics"
+      ]
+    },
+    "StyleMetricSample": {
+      "description": "Variable style-wide font metric sample lowered to OpenType `MVAR`.",
+      "type": "object",
+      "properties": {
+        "ascender": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768
+        },
+        "at": {
+          "$ref": "#/$defs/LocationSpec"
+        },
+        "cap_height": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768
+        },
+        "caret_offset": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768
+        },
+        "caret_slope_rise": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768
+        },
+        "caret_slope_run": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768
+        },
+        "descender": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768
+        },
+        "strikeout_position": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768
+        },
+        "strikeout_size": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768
+        },
+        "underline_position": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768
+        },
+        "underline_thickness": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768
+        },
+        "x_height": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768
+        }
+      },
+      "required": [
+        "at"
       ]
     },
     "Trajectory": {
@@ -2479,6 +2719,14 @@
             "kind": {
               "type": "string",
               "const": "circular_arc"
+            },
+            "sweep_deg": {
+              "description": "Optional explicit sweep angle in degrees (required when sweeping > 180 deg or full 360 deg where `P0 == P1`).",
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
             }
           },
           "required": [

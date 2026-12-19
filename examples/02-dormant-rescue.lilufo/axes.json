@@ -1,23 +1,23 @@
 {
   "axes": [
     {
-      "default": 400,
-      "hidden": false,
-      "kind": "continuous",
-      "map": [[400, 88], [700, 148]],
-      "max": 700,
-      "min": 400,
+      "tag": "wght",
       "name": "Weight",
-      "tag": "wght"
+      "kind": "continuous",
+      "hidden": false,
+      "min": 400,
+      "default": 400,
+      "max": 700,
+      "map": [[400, 88], [700, 148]]
     },
     {
-      "default": 0,
-      "hidden": false,
-      "kind": "discrete",
-      "max": 1,
-      "min": 0,
-      "name": "Italic",
       "tag": "ital",
+      "name": "Italic",
+      "kind": "discrete",
+      "hidden": false,
+      "min": 0,
+      "default": 0,
+      "max": 1,
       "values": [0, 1]
     }
   ],
@@ -32,7 +32,7 @@
     }
   },
   "instances": [
-    {"at": "@regular", "name": "Regular"},
-    {"at": "@bold", "name": "Bold"}
+    {"name": "Regular", "at": "@regular"},
+    {"name": "Bold", "at": "@bold"}
   ]
 }

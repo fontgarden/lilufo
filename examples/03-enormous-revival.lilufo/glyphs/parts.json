@@ -4,24 +4,28 @@
     "_part.serif_foot": {
       "category": "part",
       "export": false,
+      "status": "approved",
+      "note": "Shared G2 symmetric bracketed foot serif instantiated via VARC across vertical stems.",
       "local_axes": [
         {
-          "default": 42,
-          "hidden": true,
-          "kind": "continuous",
-          "max": 64,
-          "min": 24,
+          "tag": "SRFL",
           "name": "Serif Length",
-          "tag": "SRFL"
+          "kind": "continuous",
+          "hidden": true,
+          "min": 24,
+          "default": 42,
+          "max": 64
         }
       ],
-      "note": "Shared G2 symmetric bracketed foot serif instantiated via VARC across vertical stems.",
       "origin": {
         "at": "@display_72pt",
+        "sha256": "205e21dad78992ae",
+        "width": 0,
         "contours": [
           {
             "id": "bracket",
             "role": "outer",
+            "winding": "ccw",
             "segments": [
               ["M", "foot_l", [-42, 0]],
               ["L", "foot_r", [126, 0]],
@@ -30,16 +34,15 @@
               ["L", "stem_l", [0, 54]],
               ["C", "lip_l", [0, 28], [-18, 14], [-42, 14], {"smooth": "g2", "tangent": "h"}],
               ["Z"]
-            ],
-            "winding": "ccw"
+            ]
           }
-        ],
-        "sha256": "205e21dad78992ae",
-        "width": 0
+        ]
       },
       "samples": [
         {
+          "id": "title_60pt",
           "at": "@title_60pt",
+          "sha256": "c0aed18ad5d59092",
           "contours": {
             "bracket": {
               "foot_l": [[-44, 0]],
@@ -49,12 +52,9 @@
               "stem_l": [[0, 56]],
               "stem_r": [[104, 18], [86, 32], [86, 56]]
             }
-          },
-          "id": "title_60pt",
-          "sha256": "c0aed18ad5d59092"
+          }
         }
-      ],
-      "status": "approved"
+      ]
     }
   }
 }

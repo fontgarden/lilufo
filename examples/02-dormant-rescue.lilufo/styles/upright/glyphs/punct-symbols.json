@@ -2,31 +2,37 @@
   "format_shard": "glyphs",
   "glyphs": {
     "uni20C1": {
+      "unicodes": ["U+20C1"],
+      "script": "zyyy",
       "category": "symbol",
       "export": true,
+      "status": "draft",
       "note": "Surgical fleet addition matching extracted design.json v_stem=88/148 and h_stem=76/124.",
       "origin": {
         "at": "@regular",
+        "sha256": "3303f3f016c96f25",
+        "width": 600,
         "contours": [
           {
             "id": "stem",
             "role": "outer",
+            "winding": "ccw",
             "segments": [
               ["M", "bl", [256, 0]],
               ["L", "br", [344, 0]],
               ["L", "tr", [344, 700]],
               ["L", "tl", [256, 700]],
               ["Z"]
-            ],
-            "winding": "ccw"
+            ]
           }
-        ],
-        "sha256": "3303f3f016c96f25",
-        "width": 600
+        ]
       },
       "samples": [
         {
+          "id": "bold",
           "at": "@bold",
+          "sha256": "42e213dcdeceef4e",
+          "width": 640,
           "contours": {
             "stem": {
               "bl": [[246, 0]],
@@ -34,15 +40,9 @@
               "tl": [[246, 700]],
               "tr": [[394, 700]]
             }
-          },
-          "id": "bold",
-          "sha256": "42e213dcdeceef4e",
-          "width": 640
+          }
         }
-      ],
-      "script": "zyyy",
-      "status": "draft",
-      "unicodes": ["U+20C1"]
+      ]
     }
   }
 }

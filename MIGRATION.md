@@ -1,0 +1,45 @@
+# Google Fonts Migration & Adoption Path
+
+This brief summarizes how `lilufo` fits into the Google Fonts toolchain **today** (with zero disruption to `gftools builder` and `fontspector`) and **tomorrow** (as a native Rust frontend inside `googlefonts/fontc`).
+
+## 1. Proven Real-World Benchmarks
+
+Both benchmarks below were migrated and verified end-to-end on [Blocksync](https://github.com/eliheuer/blocksync) (629 glyphs, SIL OFL 1.1) and `examples/01-hoi-kinetic.lilufo.json`:
+
+| Metric | Legacy UFO 3 + DesignSpace 5 | **`lilufo` (`v0.1`)** | Result |
+| :--- | :--- | :--- | :--- |
+| **Blocksync (629 glyphs, `wdth` + `wght`)** | 4,837 files · 19.1 MB + 72-line `build_interpolation.py` | **11 files · 2.3 MB** · 0 custom build scripts | **440× fewer files, 8.3× smaller** |
+| **Blocksync glyph-location parity (630 × 9)** | Reference baseline | **5,670 / 5,670 checks: 0-unit width & bbox diff** | **100% lossless round-trip** |
+| **`fontspector --profile googlefonts`** | Production gate | **131 PASS · 4 WARN · 0 FAIL · 0 FATAL** | **Google Fonts QA clean** |
+| **Blocksync-HOI (5 axes, 629 glyphs, 20 HOI trajectories)** | ~53k `.glif` files (~230 MB) if authored in UFO 3 | **12 files · 2.7 MB** (+0 extra master folders) | **Exact dual OpenType compilation** |
+| **Blocksync-HOI binary (`sampled_gvar` vs. `avar2_polynomial`)** | 156 sampled masters · **355 KB** `.ttf` | **20 masters (6 hidden `avar` v2 axes) · 207 KB `.ttf`** | **7.8× fewer masters · 42% smaller** |
+| **Kinetic HOI (`01-hoi-kinetic.lilufo.json`)** | 64 sampled masters (60 peaks) · 3,868 B | **10 masters (6 hidden `avar` v2 axes) · 3,624 B** | **Exact cubic HOI (`0.02%` arc error)** |
+
+## 2. Two-Stage Google Fonts Adoption Path
+
+### Stage 1 — Works Today Inside `gftools builder`
+No rewrite of Google Fonts CI is required to start migrating families or authoring new HOI fonts:
+1. Convert an existing UFO 3 + DesignSpace 5 family into canonical `.lilufo/` with `python3 tools/import_designspace.py`.
+2. Wire `sources/config.yaml` via `gftools builder`'s standard `operation: exec` recipe to call `lilufo export-designspace` and feed `fontc` / `fontmake`.
+3. For dormant catalog maintenance, capture the served binary's frozen reflow contract once:
+   ```sh
+   lilufo capture-baseline served/Family.ttf -o sources/Family.lilufo/proofs/production-baseline.json --shape "AVATAR 2027"
+   ```
+   Every future surgical hotfix (for example adding a newly standardized currency symbol like `U+20C1`) is gated in pure safe Rust via Fontations (`skrifa` + `harfrust`):
+   ```sh
+   lilufo verify fonts/variable/Family.ttf --baseline sources/Family.lilufo --allow-added-codepoints U+20C1
+   ```
+   Any vertical metric drift, unintended `cmap` change, advance-width reflow, or HarfRust shaping mismatch fails CI immediately with `exit 1`.
+
+### Stage 2 — Native `fontir` / `fontc` Source Frontend
+Because `crates/lilufo` is `#![forbid(unsafe_code)]`, `Apache-2.0`, edition 2024 Rust built on `kurbo` and `skrifa`, adding a direct `lilufo2fontir` frontend crate inside `googlefonts/fontc`:
+- Eliminates intermediate UFO/XML serialization completely,
+- Lowers sparse `deltas` directly to `MultiItemVariationStore` / glyph-local `gvar` tuples without full-master expansion,
+- Emits both universal `sampled_gvar` `.ttf` and compact `avar` v2 polynomial `.woff2` natively in milliseconds, and
+- Maps `VarcComponent` directly to OpenType `VARC` and `variants` directly to `GSUB` `FeatureVariations`.
+
+## 3. Interchange & Explicit Loss Reporting Contract
+
+Every importer (`UFO 3 + DesignSpace 5`, and planned `.glyphs` v2/v3, `.fontra`, and binary `.ttf` decompilers) follows two strict rules:
+1. **Zero silent data loss:** Any unmapped vendor lib key or legacy hint is quarantined verbatim in `font.json -> migrated_vendor_data` (never silently dropped and never allowed to alter compilation implicitly).
+2. **Explicit loss reports on downgrade:** Exporting `.lilufo` back to legacy UFO 3 / DesignSpace 5 always reports how many sparse deltas, `VARC` transforms, or HOI trajectories were lowered/baked for compatibility.

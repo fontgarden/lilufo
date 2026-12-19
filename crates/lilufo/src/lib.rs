@@ -13,10 +13,11 @@ pub mod io;
 pub mod model;
 pub mod ops_apply;
 pub mod validate;
+pub mod verify;
 
-pub use canonical::{normalize_number, sha256_full, sha256_short, to_canonical_json};
+pub use canonical::{sha256_full, sha256_short, to_canonical_json};
 pub use evaluate::{EvaluatedContour, EvaluatedGlyph, evaluate_glyph};
-pub use export_ufo::{ExportReport, export_designspace};
+pub use export_ufo::{ExportReport, export_designspace, export_designspace_with_mode};
 pub use io::{
     load_dir, load_jsonl, load_path, load_single_file, save_dir, save_jsonl, save_single_file,
     shard_for_glyph, stamp_hashes,
@@ -24,6 +25,10 @@ pub use io::{
 pub use model::{Document, EditBatch, EditOp};
 pub use ops_apply::{ApplyOptions, apply_ops};
 pub use validate::{Diagnostic, GridStats, Severity, ValidationReport, validate};
+pub use verify::{
+    BaselineMismatch, BaselineVerifyReport, VerifyOptions, capture_production_baseline,
+    parse_codepoint, verify_binary_against_baseline,
+};
 
 /// Generate the JSON Schema for a full `lilufo` Single-File Document (`*.lilufo.json`).
 pub fn document_json_schema() -> schemars::Schema {
@@ -77,6 +82,8 @@ mod tests {
             rsb_expr: None,
             v_advance: None,
             v_origin: None,
+            tsb_expr: None,
+            bsb_expr: None,
             anchors: BTreeMap::from([("top".into(), [288.0, 540.0])]),
             components: vec![],
             construction: None,
@@ -129,6 +136,7 @@ mod tests {
                     },
                 ],
             }],
+            extensions: BTreeMap::new(),
         };
 
         let bold_rows = BTreeMap::from([
@@ -154,6 +162,7 @@ mod tests {
             script: Some("latn".into()),
             category: Some("letter".into()),
             export: true,
+            sort_key: None,
             status: GlyphStatus::Approved,
             mark_color: None,
             note: None,
@@ -172,6 +181,7 @@ mod tests {
                     components: BTreeMap::new(),
                     contours: BTreeMap::from([("outer".into(), bold_rows)]),
                     deltas: None,
+                    extensions: BTreeMap::new(),
                 },
                 Sample {
                     id: "micro".into(),
@@ -196,6 +206,7 @@ mod tests {
                         nodes: BTreeMap::from([("outer.right".into(), [8.0, 0.0])]),
                         anchors: BTreeMap::new(),
                     }),
+                    extensions: BTreeMap::new(),
                 },
             ],
             trajectories: vec![Trajectory {
@@ -320,6 +331,16 @@ mod tests {
                 x_height: None,
                 underline_position: None,
                 underline_thickness: None,
+                strikeout_position: None,
+                strikeout_size: None,
+                caret_offset: None,
+                os2_fs_type: None,
+                os2_weight_class: None,
+                os2_width_class: None,
+                os2_panose: None,
+                is_fixed_pitch: false,
+                metric_samples: vec![],
+                extensions: BTreeMap::new(),
             }),
             kerning: BTreeMap::new(),
             glyphs: BTreeMap::from([("o".into(), glyph)]),
@@ -456,5 +477,142 @@ mod tests {
         let back = line.pixel_to_upm(px, origin_px).expect("pixel_to_upm");
         assert!((back[0] - upm[0]).abs() < 1e-6);
         assert!((back[1] - upm[1]).abs() < 1e-6);
+    }
+
+    #[test]
+    fn canonical_json_preserves_schema_field_order() {
+        let doc = sample_doc();
+        let font_json = to_canonical_json(&doc.font).expect("font json");
+        let idx_format = font_json.find("\"format\"").expect("format key");
+        let idx_family = font_json.find("\"family_name\"").expect("family_name key");
+        let idx_upm = font_json.find("\"upm\"").expect("upm key");
+        let idx_license = font_json.find("\"license\"").expect("license key");
+        assert!(
+            idx_format < idx_family && idx_family < idx_upm && idx_upm < idx_license,
+            "expected normative schema field order in font.json, got:\n{font_json}"
+        );
+
+        let origin_json = to_canonical_json(&doc.glyphs["o"].origin).expect("origin json");
+        let idx_at = origin_json.find("\"at\"").expect("at");
+        let idx_width = origin_json.find("\"width\"").expect("width");
+        let idx_contours = origin_json.find("\"contours\"").expect("contours");
+        assert!(
+            idx_at < idx_width && idx_width < idx_contours,
+            "expected metadata/width before contours in origin:\n{origin_json}"
+        );
+    }
+
+    #[test]
+    fn full_variation_pipeline_avar2_variants_passthrough_and_360_arc() {
+        use crate::model::{Avar2Rule, SampleInterpolation, Variant};
+
+        let mut doc = sample_doc();
+        // Add avar2 coupling: at opsz=8, nudge wght by +100.
+        doc.axes.as_mut().unwrap().avar2.push(Avar2Rule {
+            when: BTreeMap::from([("opsz".into(), [8.0, 8.0, 14.0])]),
+            set: BTreeMap::from([("wght".into(), 100.0)]),
+        });
+        // Add variant switch for wght >= 650 with a distinct width (999).
+        let mut var_origin = doc.glyphs["o"].origin.clone();
+        var_origin.width = 999.0;
+        doc.glyphs.get_mut("o").unwrap().variants.push(Variant {
+            id: "heavy_alt".into(),
+            when: BTreeMap::from([("wght".into(), [650.0, 700.0])]),
+            origin: var_origin,
+            samples: vec![],
+            trajectories: vec![],
+        });
+
+        // Query wght=600, opsz=8 -> avar2 shifts effective wght to 700 -> triggers heavy_alt variant!
+        let eval_var = evaluate_glyph(
+            &doc,
+            None,
+            "o",
+            &BTreeMap::from([("wght".into(), 600.0), ("opsz".into(), 8.0)]),
+        )
+        .expect("eval variant");
+        assert!((eval_var.width - 999.0).abs() < 1e-6);
+
+        // Test full 360-degree CircularArc (P0 == P1 with sweep_deg = 360) and anchor trajectory.
+        let mut spin_doc = sample_doc();
+        let g = spin_doc.glyphs.get_mut("o").unwrap();
+        g.samples.clear();
+        g.trajectories = vec![Trajectory {
+            id: "spin360".into(),
+            axis: "wght".into(),
+            span: [
+                LocationSpec::Bookmark("@regular".into()),
+                LocationSpec::Bookmark("@bold".into()),
+            ],
+            support: BTreeMap::new(),
+            targets: vec!["outer.*".into(), "anchor:top".into()],
+            frame: TrajectoryFrame::World,
+            handle_policy: HandlePolicy::RotateWithTangent,
+            curve: TrajectoryCurve::CircularArc {
+                center: [288.0, 264.0],
+                direction: "ccw".into(),
+                sweep_deg: Some(360.0),
+            },
+            timing: TrajectoryTiming::Linear,
+            join_lower: None,
+            join_upper: None,
+            suspended: None,
+        }];
+        let half = evaluate_glyph(
+            &spin_doc,
+            None,
+            "o",
+            &BTreeMap::from([("wght".into(), 550.0), ("opsz".into(), 14.0)]),
+        )
+        .expect("eval 360 half");
+        // At t=0.5 of a 360 deg spin around [288, 264], anchor:top [288, 540] rotates 180 deg to [288, -12]!
+        let anchor_top = half.anchors["top"];
+        assert!(
+            (anchor_top[0] - 288.0).abs() < 1e-4 && (anchor_top[1] - (-12.0)).abs() < 1e-4,
+            "expected 180 deg rotated anchor [288, -12], got {anchor_top:?}"
+        );
+
+        // Test hoi_pass_through Catmull-Rom smooth spline.
+        let mut pt_doc = sample_doc();
+        let g2 = pt_doc.glyphs.get_mut("o").unwrap();
+        g2.trajectories.clear();
+        let mut mid_sample = g2.samples[0].clone();
+        mid_sample.id = "mid_pt".into();
+        mid_sample.at = LocationSpec::Coords(BTreeMap::from([
+            ("wght".into(), 550.0),
+            ("opsz".into(), 14.0),
+        ]));
+        mid_sample.interpolation = SampleInterpolation::HoiPassThrough;
+        // Lift right node by +40 at wght=550 (above linear midpoint 264).
+        if let Some(pts) = mid_sample
+            .contours
+            .get_mut("outer")
+            .and_then(|r| r.get_mut("right"))
+        {
+            pts[2] = [556.0, 304.0];
+        }
+        g2.samples.insert(0, mid_sample);
+        // At exact knot wght=550, node MUST pass strictly through [556, 304].
+        let at_knot = evaluate_glyph(
+            &pt_doc,
+            None,
+            "o",
+            &BTreeMap::from([("wght".into(), 550.0), ("opsz".into(), 14.0)]),
+        )
+        .expect("eval pass-through knot");
+        assert!((at_knot.contours[0].nodes["right"][1] - 304.0).abs() < 1e-6);
+        // At quarter wght=475, Catmull-Rom curve should be smooth and strictly above linear midpoint 284.
+        let at_qtr = evaluate_glyph(
+            &pt_doc,
+            None,
+            "o",
+            &BTreeMap::from([("wght".into(), 475.0), ("opsz".into(), 14.0)]),
+        )
+        .expect("eval pass-through quarter");
+        assert!(
+            at_qtr.contours[0].nodes["right"][1] > 284.0,
+            "expected smooth Catmull-Rom overshoot above linear 284, got {}",
+            at_qtr.contours[0].nodes["right"][1]
+        );
     }
 }

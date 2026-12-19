@@ -540,6 +540,10 @@ pub struct OriginSample {
     /// Optional vertical CJKV origin (`VORG`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub v_origin: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tsb_expr: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bsb_expr: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub anchors: BTreeMap<String, [f64; 2]>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -548,6 +552,8 @@ pub struct OriginSample {
     pub construction: Option<ConstructionRecipe>,
     #[serde(default)]
     pub contours: Vec<Contour>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extensions: BTreeMap<String, Value>,
 }
 
 /// Sub-glyph sparse overrides / deltas relative to the interpolated variation field.
@@ -602,6 +608,8 @@ pub struct Sample {
     /// Sparse regional overrides / deltas (avoiding duplicating untouched contours).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deltas: Option<SparseDeltas>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extensions: BTreeMap<String, Value>,
 }
 
 fn is_default_interp(v: &SampleInterpolation) -> bool {
@@ -649,6 +657,8 @@ pub struct Glyph {
     pub category: Option<String>,
     #[serde(default = "default_true")]
     pub export: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort_key: Option<String>,
     #[serde(default)]
     pub status: GlyphStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]

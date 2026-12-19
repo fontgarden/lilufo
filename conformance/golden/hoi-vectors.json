@@ -1,0 +1,104 @@
+{
+  "source": "examples/01-hoi-kinetic.lilufo.json",
+  "tolerance": 0.02,
+  "vectors": [
+    {
+      "id": "o_origin",
+      "glyph": "o",
+      "at": {"wght": 400, "opsz": 14},
+      "width": 576,
+      "nodes": {
+        "outer.bottom": [288, -12],
+        "outer.right": [536, 264],
+        "outer.top": [288, 540],
+        "outer.left": [40, 264]
+      }
+    },
+    {
+      "id": "o_hoi_quarter",
+      "glyph": "o",
+      "at": {"wght": 475, "opsz": 14},
+      "width": 584,
+      "nodes": {
+        "outer.right": [545.96, 268.62],
+        "outer.left": [38.01, 268.62]
+      }
+    },
+    {
+      "id": "o_hoi_mid",
+      "glyph": "o",
+      "at": {"wght": 550, "opsz": 14},
+      "width": 592,
+      "nodes": {
+        "outer.right": [556, 272.25],
+        "outer.left": [36, 272.25]
+      }
+    },
+    {
+      "id": "o_hoi_three_quarters",
+      "glyph": "o",
+      "at": {"wght": 625, "opsz": 14},
+      "width": 600,
+      "nodes": {
+        "outer.right": [566.04, 268.08],
+        "outer.left": [33.99, 268.08]
+      }
+    },
+    {
+      "id": "o_bold_endpoint",
+      "glyph": "o",
+      "at": {"wght": 700, "opsz": 14},
+      "width": 608,
+      "nodes": {
+        "outer.right": [576, 264],
+        "outer.left": [32, 264]
+      }
+    },
+    {
+      "id": "o_sparse_micro_opsz",
+      "glyph": "o",
+      "at": {"wght": 700, "opsz": 8},
+      "width": 624,
+      "nodes": {
+        "counter.in_left": [172, 264],
+        "counter.in_right": [436, 264]
+      }
+    },
+    {
+      "id": "plus_rot_0",
+      "glyph": "plus",
+      "at": {"ROT1": 0},
+      "width": 640,
+      "nodes": {
+        "bar.bl": [280, 80],
+        "bar.br": [360, 80],
+        "bar.tl": [280, 560],
+        "bar.tr": [360, 560]
+      }
+    },
+    {
+      "id": "plus_rot_45_rigid_arc",
+      "glyph": "plus",
+      "at": {"ROT1": 45},
+      "width": 640,
+      "nodes": {
+        "bar.bl": [461.42, 122.01],
+        "bar.br": [517.99, 178.58],
+        "bar.tl": [122.01, 461.42],
+        "bar.tr": [178.58, 517.99]
+      }
+    },
+    {
+      "id": "plus_rot_90",
+      "glyph": "plus",
+      "at": {"ROT1": 90},
+      "width": 640,
+      "nodes": {
+        "bar.bl": [560, 280],
+        "bar.br": [560, 360],
+        "bar.tl": [80, 280],
+        "bar.tr": [80, 360]
+      }
+    }
+  ]
+}

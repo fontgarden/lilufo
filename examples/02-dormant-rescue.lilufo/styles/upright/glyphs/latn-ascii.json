@@ -2,15 +2,21 @@
   "format_shard": "glyphs",
   "glyphs": {
     "H": {
+      "unicodes": ["U+0048"],
+      "script": "latn",
       "category": "letter",
       "export": true,
+      "status": "approved",
       "origin": {
-        "anchors": {"top": [356, 700]},
         "at": "@regular",
+        "sha256": "9dc2e5290badad51",
+        "width": 712,
+        "anchors": {"top": [356, 700]},
         "contours": [
           {
             "id": "c0",
             "role": "outer",
+            "winding": "ccw",
             "segments": [
               ["M", "n0", [80, 0]],
               ["L", "n1", [168, 0]],
@@ -25,17 +31,17 @@
               ["L", "n10", [168, 700]],
               ["L", "n11", [80, 700]],
               ["Z"]
-            ],
-            "winding": "ccw"
+            ]
           }
-        ],
-        "sha256": "9dc2e5290badad51",
-        "width": 712
+        ]
       },
       "samples": [
         {
-          "anchors": {"top": [378, 700]},
+          "id": "bold",
           "at": "@bold",
+          "sha256": "9b6dc052aaaa3645",
+          "width": 756,
+          "anchors": {"top": [378, 700]},
           "contours": {
             "c0": {
               "n0": [[72, 0]],
@@ -51,15 +57,9 @@
               "n8": [[536, 414]],
               "n9": [[220, 414]]
             }
-          },
-          "id": "bold",
-          "sha256": "9b6dc052aaaa3645",
-          "width": 756
+          }
         }
-      ],
-      "script": "latn",
-      "status": "approved",
-      "unicodes": ["U+0048"]
+      ]
     }
   }
 }

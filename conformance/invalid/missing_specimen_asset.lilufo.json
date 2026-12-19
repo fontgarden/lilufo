@@ -1,0 +1,42 @@
+{
+  "font": {
+    "format": "lilufo",
+    "format_version": "0.1",
+    "family_name": "Missing Specimen Asset",
+    "upm": 1000,
+    "version": [1, 0],
+    "license": {"spdx": "OFL-1.1"}
+  },
+  "specimens": {
+    "sheets": {
+      "missing_sheet": {
+        "asset": "nonexistent_asset_id",
+        "provenance": "public_domain_scan",
+        "width_px": 1000,
+        "height_px": 500,
+        "lines": [
+          {
+            "id": "line0",
+            "text": "H",
+            "baseline_px": [[0, 300], [1000, 300]],
+            "px_per_upm": 0.5
+          }
+        ]
+      }
+    }
+  },
+  "style": {
+    "name": "Upright",
+    "vertical_metrics": {
+      "typo_ascender": 800,
+      "typo_descender": -200,
+      "typo_line_gap": 0,
+      "win_ascent": 900,
+      "win_descent": 250,
+      "hhea_ascender": 800,
+      "hhea_descender": -200,
+      "hhea_line_gap": 0
+    }
+  },
+  "glyphs": {}
+}

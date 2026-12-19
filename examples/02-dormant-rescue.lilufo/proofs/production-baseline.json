@@ -1,32 +1,32 @@
 {
+  "served_ttf_sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+  "captured_date": "2026-12-19",
+  "vertical_metrics": {
+    "locked": true,
+    "use_typo_metrics": true,
+    "typo_ascender": 820,
+    "typo_descender": -220,
+    "typo_line_gap": 0,
+    "win_ascent": 1020,
+    "win_descent": 260,
+    "hhea_ascender": 820,
+    "hhea_descender": -220,
+    "hhea_line_gap": 0
+  },
+  "cmap": {"U+0020": "space", "U+0048": "H"},
   "advances": {
     "@bold": {"H": 756, "space": 260},
     "@regular": {"H": 712, "space": 260}
   },
-  "captured_date": "2026-12-19",
-  "cmap": {"U+0020": "space", "U+0048": "H"},
-  "served_ttf_sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
   "shaping": [
     {
+      "id": "baseline_H_regular",
+      "text": "HH",
       "at": {"wght": 400},
       "expected": [
-        {"glyph": "H", "x_advance": 712, "x_offset": 0, "y_advance": 0, "y_offset": 0},
-        {"glyph": "H", "x_advance": 712, "x_offset": 0, "y_advance": 0, "y_offset": 0}
-      ],
-      "id": "baseline_H_regular",
-      "text": "HH"
+        {"glyph": "H", "x_advance": 712, "y_advance": 0, "x_offset": 0, "y_offset": 0},
+        {"glyph": "H", "x_advance": 712, "y_advance": 0, "x_offset": 0, "y_offset": 0}
+      ]
     }
-  ],
-  "vertical_metrics": {
-    "hhea_ascender": 820,
-    "hhea_descender": -220,
-    "hhea_line_gap": 0,
-    "locked": true,
-    "typo_ascender": 820,
-    "typo_descender": -220,
-    "typo_line_gap": 0,
-    "use_typo_metrics": true,
-    "win_ascent": 1020,
-    "win_descent": 260
-  }
+  ]
 }

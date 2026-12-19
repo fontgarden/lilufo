@@ -1,0 +1,57 @@
+{
+  "font": {
+    "format": "lilufo",
+    "format_version": "0.1",
+    "family_name": "Missing Node",
+    "upm": 1000,
+    "version": [1, 0],
+    "license": {"spdx": "OFL-1.1"}
+  },
+  "axes": {
+    "axes": [{"tag": "wght", "name": "Weight", "min": 400, "default": 400, "max": 700}]
+  },
+  "style": {
+    "name": "Upright",
+    "vertical_metrics": {
+      "typo_ascender": 800,
+      "typo_descender": -200,
+      "typo_line_gap": 0,
+      "win_ascent": 900,
+      "win_descent": 250,
+      "hhea_ascender": 800,
+      "hhea_descender": -200,
+      "hhea_line_gap": 0
+    }
+  },
+  "glyphs": {
+    "A": {
+      "origin": {
+        "at": {"wght": 400},
+        "width": 600,
+        "contours": [
+          {
+            "id": "c0",
+            "segments": [
+              ["M", "n0", [0, 0]],
+              ["L", "n1", [200, 0]],
+              ["L", "n2", [100, 500]],
+              ["Z"]
+            ]
+          }
+        ]
+      },
+      "samples": [
+        {
+          "id": "bold",
+          "at": {"wght": 700},
+          "contours": {
+            "c0": {
+              "n0": [[0, 0]],
+              "n1": [[220, 0]]
+            }
+          }
+        }
+      ]
+    }
+  }
+}
