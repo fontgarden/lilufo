@@ -4,13 +4,14 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
-use std::process::ExitCode;
+use std::process::{Command as ProcessCommand, ExitCode};
 
 use clap::{Parser, Subcommand};
 use lilufo::model::EditBatch;
 use lilufo::{
-    ApplyOptions, apply_ops, document_json_schema, evaluate_glyph, load_path, ops_json_schema,
-    save_dir, save_jsonl, save_single_file, stamp_hashes, to_canonical_json, validate,
+    ApplyOptions, apply_ops, document_json_schema, evaluate_glyph, export_designspace, load_path,
+    ops_json_schema, save_dir, save_jsonl, save_single_file, stamp_hashes, to_canonical_json,
+    validate,
 };
 
 #[derive(Parser)]
@@ -76,6 +77,28 @@ enum Command {
         rationale: String,
         #[arg(long)]
         user_approved: bool,
+    },
+    /// Lower a lilufo source into a DesignSpace 5 + UFO 3 directory (resolving sparse deltas & HOI).
+    ExportDesignspace {
+        input: PathBuf,
+        #[arg(short, long)]
+        out: PathBuf,
+        #[arg(long)]
+        style: Option<String>,
+    },
+    /// Compile a lilufo source directly into a variable/static OpenType `.ttf` via `fontc`.
+    Compile {
+        input: PathBuf,
+        #[arg(short, long)]
+        out: PathBuf,
+        #[arg(long)]
+        style: Option<String>,
+        /// Path to the `fontc` executable (defaults to `fontc` on PATH).
+        #[arg(long, default_value = "fontc")]
+        fontc: PathBuf,
+        /// Optional directory to keep the lowered DesignSpace + UFO intermediates for inspection.
+        #[arg(long)]
+        keep_designspace: Option<PathBuf>,
     },
     /// Emit JSON Schemas (`lilufo-document.schema.json` and `lilufo-ops.schema.json`).
     Schema {
@@ -238,6 +261,60 @@ fn run(cli: Cli) -> Result<(), String> {
                 save_single_file(&doc, &path)?;
             }
             println!("applied batch; sha256={hash}");
+            Ok(())
+        }
+        Command::ExportDesignspace { input, out, style } => {
+            let doc = load_path(&input)?;
+            let report = export_designspace(&doc, style.as_deref(), &out)?;
+            println!(
+                "exported {} ({} masters, {} HOI peaks, {} glyphs)",
+                report.designspace_path.display(),
+                report.master_count,
+                report.hoi_peak_count,
+                report.glyph_count
+            );
+            Ok(())
+        }
+        Command::Compile {
+            input,
+            out,
+            style,
+            fontc,
+            keep_designspace,
+        } => {
+            let doc = load_path(&input)?;
+            let temp_dir = keep_designspace.clone().unwrap_or_else(|| {
+                std::env::temp_dir().join(format!("lilufo-compile-{}", std::process::id()))
+            });
+            if keep_designspace.is_none() {
+                let _ = fs::remove_dir_all(&temp_dir);
+            }
+            let report = export_designspace(&doc, style.as_deref(), &temp_dir)?;
+            if let Some(parent) = out.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            let status = ProcessCommand::new(&fontc)
+                .arg(&report.designspace_path)
+                .arg("--output-file")
+                .arg(&out)
+                .status()
+                .map_err(|e| format!("failed to launch {}: {e}", fontc.display()))?;
+            if keep_designspace.is_none() {
+                let _ = fs::remove_dir_all(&temp_dir);
+            }
+            if !status.success() {
+                return Err(format!("fontc exited with status {status}"));
+            }
+            println!(
+                "compiled {} -> {} ({} masters, {} HOI peaks, {} glyphs)",
+                input.display(),
+                out.display(),
+                report.master_count,
+                report.hoi_peak_count,
+                report.glyph_count
+            );
             Ok(())
         }
         Command::Schema { out } => {

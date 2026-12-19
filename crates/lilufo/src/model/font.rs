@@ -215,11 +215,19 @@ pub struct FontInfo {
     pub family_name: LocalizedText,
     pub upm: u16,
     pub version: [u16; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<String>,
     pub license: LicenseInfo,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lineage: Option<LineageInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub names: Option<ExtraNames>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub meta_languages: BTreeMap<String, Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub glyph_order: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sharding: Option<ShardingPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

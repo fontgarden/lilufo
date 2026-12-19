@@ -8,6 +8,7 @@
 
 pub mod canonical;
 pub mod evaluate;
+pub mod export_ufo;
 pub mod io;
 pub mod model;
 pub mod ops_apply;
@@ -15,6 +16,7 @@ pub mod validate;
 
 pub use canonical::{normalize_number, sha256_full, sha256_short, to_canonical_json};
 pub use evaluate::{EvaluatedContour, EvaluatedGlyph, evaluate_glyph};
+pub use export_ufo::{ExportReport, export_designspace};
 pub use io::{
     load_dir, load_jsonl, load_path, load_single_file, save_dir, save_jsonl, save_single_file,
     shard_for_glyph, stamp_hashes,
@@ -231,6 +233,8 @@ mod tests {
                 family_name: LocalizedText::Plain("Test Grotesk".into()),
                 upm: 1024,
                 version: [1, 0],
+                vendor_id: None,
+                created: None,
                 license: LicenseInfo {
                     spdx: "OFL-1.1".into(),
                     reserved_names: vec![],
@@ -238,6 +242,8 @@ mod tests {
                 },
                 lineage: None,
                 names: None,
+                meta_languages: BTreeMap::new(),
+                glyph_order: vec![],
                 sharding: None,
                 stat: None,
                 compile_policy: None,
@@ -308,6 +314,10 @@ mod tests {
                     hhea_descender: -208,
                     hhea_line_gap: 0,
                 },
+                ascender: None,
+                descender: None,
+                cap_height: None,
+                x_height: None,
                 underline_position: None,
                 underline_thickness: None,
             }),

@@ -43,6 +43,14 @@ pub struct StyleInfo {
     pub axis_pins: CoordMap,
     pub vertical_metrics: VerticalMetrics,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ascender: Option<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub descender: Option<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cap_height: Option<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_height: Option<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub underline_position: Option<i16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub underline_thickness: Option<i16>,

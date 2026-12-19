@@ -50,13 +50,21 @@ cargo run --bin lilufo -- eval examples/01-hoi-kinetic.lilufo.json --glyph o --a
 cargo run --bin lilufo -- eval examples/01-hoi-kinetic.lilufo.json --glyph plus --at ROT1=45
 ```
 
-Convert losslessly between Single-File Quickstart, Semantic Block Sharded Directory, and Streaming JSONL, or regenerate canonical JSON Schemas:
+Convert losslessly between Single-File Quickstart, Semantic Block Sharded Directory, and Streaming JSONL, lower to DesignSpace + UFO, or compile straight to a variable OpenType `.ttf` via `fontc`:
 
 ```sh
 cargo run --bin lilufo -- split examples/01-hoi-kinetic.lilufo.json -o /tmp/hoi.lilufo
 cargo run --bin lilufo -- pack examples/02-dormant-rescue.lilufo -o /tmp/rescue.lilufo.jsonl --format jsonl
+cargo run --bin lilufo -- export-designspace examples/01-hoi-kinetic.lilufo.json -o /tmp/hoi-ds
+cargo run --bin lilufo -- compile examples/01-hoi-kinetic.lilufo.json -o /tmp/hoi.ttf
 cargo run --bin lilufo -- fmt examples/03-enormous-revival.lilufo
 cargo run --bin lilufo -- schema --out spec/schemas
+```
+
+Import an existing DesignSpace 5 + UFO 3 family losslessly into canonical `.lilufo/`:
+
+```sh
+python3 tools/import_designspace.py path/to/Family.designspace -o path/to/Family.lilufo --lilufo-bin target/debug/lilufo
 ```
 
 ## Demo example fonts

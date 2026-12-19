@@ -1,6 +1,6 @@
-//! Exact multi-axis variation field, sparse delta, and Higher-Order Interpolation (HOI) evaluator.
+//! Exact OpenType `VariationModel`, sparse delta, and Higher-Order Interpolation (HOI) evaluator.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kurbo::{BezPath, Point};
 
@@ -9,14 +9,22 @@ use crate::model::hoi::{
     HandlePolicy, TrajectoryCurve, TrajectoryFrame, chord_to_world, circular_arc_to_cubic,
     evaluate_multi_axis_deviation, nonlinear_deviations, quad_to_cubic_controls,
 };
-use crate::model::{AxesDocument, Contour, CoordMap, Document, Glyph, Segment};
+use crate::model::{
+    AxesDocument, Contour, CoordMap, Document, Glyph, KerningTable, Sample, Segment, VarcComponent,
+};
+
+/// Raw evaluated coordinate rows (`contour_id -> segment_key -> [[x, y], ...]`).
+pub type ContourRows = BTreeMap<String, BTreeMap<String, Vec<[f64; 2]>>>;
 
 /// Result of evaluating a glyph at an arbitrary designspace coordinate.
 #[derive(Clone, Debug)]
 pub struct EvaluatedGlyph {
     pub width: f64,
     pub anchors: BTreeMap<String, [f64; 2]>,
+    pub components: Vec<VarcComponent>,
     pub contours: Vec<EvaluatedContour>,
+    /// Raw evaluated coordinate rows (`contour_id -> segment_key -> [[x, y], ...]`) for exact UFO export.
+    pub contour_rows: ContourRows,
 }
 
 /// One evaluated contour with exact `kurbo::BezPath` and resolved node positions.
@@ -40,7 +48,341 @@ impl EvaluatedGlyph {
     }
 }
 
-/// Evaluate a glyph at user-space coordinates `at`, applying linear/sparse samples and HOI trajectories.
+/// Normalized designspace coordinate map (`axis_tag -> [-1.0, 1.0]`).
+pub type NormalizedLoc = BTreeMap<String, f64>;
+
+/// Normalize a user-space coordinate map using the document's `axes.json` mappings (`avar` v1).
+pub fn normalize_location(
+    axes: Option<&AxesDocument>,
+    origin_loc: &CoordMap,
+    user_loc: &CoordMap,
+) -> NormalizedLoc {
+    let mut out = NormalizedLoc::new();
+    if let Some(axes_doc) = axes {
+        for axis in &axes_doc.axes {
+            let val = user_loc
+                .get(&axis.tag)
+                .or_else(|| origin_loc.get(&axis.tag))
+                .copied()
+                .unwrap_or(axis.default);
+            let n = axis.normalize(val);
+            if n.abs() > 1e-9 {
+                out.insert(axis.tag.clone(), round_norm(n));
+            }
+        }
+    } else {
+        for (tag, &val) in user_loc {
+            let orig = origin_loc.get(tag).copied().unwrap_or(0.0);
+            if (val - orig).abs() > 1e-9 {
+                out.insert(tag.clone(), round_norm(val - orig));
+            }
+        }
+    }
+    out
+}
+
+fn round_norm(v: f64) -> f64 {
+    (v * 1_000_000.0).round() / 1_000_000.0
+}
+
+fn loc_key(loc: &NormalizedLoc) -> Vec<(String, i64)> {
+    loc.iter()
+        .filter(|(_, v)| v.abs() > 1e-9)
+        .map(|(k, v)| (k.clone(), (v * 1_000_000.0).round() as i64))
+        .collect()
+}
+
+/// Evaluate OpenType master tent supports for a set of normalized locations (including empty origin).
+///
+/// Mirrors `fontTools.varLib.models.VariationModel._computeMasterSupports`.
+pub fn compute_master_supports(
+    locations: &[NormalizedLoc],
+) -> (Vec<usize>, Vec<BTreeMap<String, [f64; 3]>>) {
+    let mut order: Vec<usize> = (0..locations.len()).collect();
+    order.sort_by(|&a, &b| {
+        let la = &locations[a];
+        let lb = &locations[b];
+        la.len()
+            .cmp(&lb.len())
+            .then_with(|| loc_key(la).cmp(&loc_key(lb)))
+    });
+
+    let mut supports = Vec::with_capacity(order.len());
+    for (pos_i, &idx_i) in order.iter().enumerate() {
+        let loc_i = &locations[idx_i];
+        let mut box_map: BTreeMap<String, [f64; 3]> = BTreeMap::new();
+        for (axis, &peak) in loc_i {
+            if peak > 0.0 {
+                box_map.insert(axis.clone(), [0.0, peak, 1.0]);
+            } else {
+                box_map.insert(axis.clone(), [-1.0, peak, 0.0]);
+            }
+        }
+
+        // Tighten tent against every other master whose active axes are a subset of `loc_i`'s axes
+        // (and against earlier or same-axis masters so neighboring peaks never overlap).
+        for (pos_j, &idx_j) in order.iter().enumerate() {
+            if pos_i == pos_j {
+                continue;
+            }
+            let loc_j = &locations[idx_j];
+            if loc_j.is_empty() {
+                continue;
+            }
+            // Only masters active on a subset of `loc_i`'s axes can bound `loc_i`.
+            if !loc_j.keys().all(|k| loc_i.contains_key(k)) {
+                continue;
+            }
+            // Check compatibility on axes where both are non-zero: find axes where they differ.
+            let mut differing_axis: Option<(&String, f64)> = None;
+            let mut multiple_diff = false;
+            let mut sign_mismatch = false;
+            for (axis, &peak_i) in loc_i {
+                let peak_j = loc_j.get(axis).copied().unwrap_or(0.0);
+                if peak_j != 0.0 && peak_j.signum() != peak_i.signum() {
+                    sign_mismatch = true;
+                    break;
+                }
+                if (peak_j - peak_i).abs() > 1e-9 {
+                    if differing_axis.is_some() {
+                        multiple_diff = true;
+                        break;
+                    }
+                    differing_axis = Some((axis, peak_j));
+                }
+            }
+            if sign_mismatch || multiple_diff {
+                continue;
+            }
+            if let Some((axis, peak_j)) = differing_axis
+                && let Some(bounds) = box_map.get_mut(axis)
+            {
+                let [min, peak, max] = *bounds;
+                if peak_j > min && peak_j < peak {
+                    bounds[0] = peak_j;
+                } else if peak_j > peak && peak_j < max {
+                    bounds[2] = peak_j;
+                }
+            }
+        }
+        supports.push(box_map);
+    }
+
+    (order, supports)
+}
+
+/// Evaluate one normalized OpenType support box at normalized query `q`.
+pub fn support_scalar(support: &BTreeMap<String, [f64; 3]>, q: &NormalizedLoc) -> f64 {
+    let mut scalar = 1.0;
+    for (axis, &[min, peak, max]) in support {
+        let v = q.get(axis).copied().unwrap_or(0.0);
+        let s = tent_scalar(min, peak, max, v);
+        if s == 0.0 {
+            return 0.0;
+        }
+        scalar *= s;
+    }
+    scalar
+}
+
+/// Compute missing axis-default bracket locations (such as `(wdth=100, wght=700)` when
+/// `(wdth=75, wght=700)` and `(wdth=125, wght=700)` exist without an authored center master).
+pub fn missing_orthogonal_brackets(
+    axes: Option<&AxesDocument>,
+    origin_loc: &CoordMap,
+    sample_locs: &[CoordMap],
+) -> Vec<(CoordMap, usize, usize, f64)> {
+    let norms: Vec<NormalizedLoc> = sample_locs
+        .iter()
+        .map(|loc| normalize_location(axes, origin_loc, loc))
+        .collect();
+    let existing: BTreeSet<Vec<(String, i64)>> = norms.iter().map(loc_key).collect();
+
+    let mut out = Vec::new();
+    let mut added: BTreeSet<Vec<(String, i64)>> = BTreeSet::new();
+
+    for i in 0..norms.len() {
+        if norms[i].len() != 2 {
+            continue;
+        }
+        for (drop_axis, &val_i) in &norms[i] {
+            if val_i >= 0.0 {
+                continue;
+            }
+            let Some((keep_axis, &keep_val)) = norms[i].iter().find(|(k, _)| *k != drop_axis)
+            else {
+                continue;
+            };
+            // Target location has `keep_axis = keep_val` and `drop_axis = 0`.
+            let mut target_norm = NormalizedLoc::new();
+            target_norm.insert(keep_axis.clone(), keep_val);
+            let tkey = loc_key(&target_norm);
+            if existing.contains(&tkey) || added.contains(&tkey) {
+                continue;
+            }
+            // Find the opposite-side partner on `drop_axis > 0` with identical `keep_axis`.
+            if let Some(j) = norms.iter().position(|n| {
+                n.len() == 2
+                    && n.get(keep_axis)
+                        .is_some_and(|&v| (v - keep_val).abs() < 1e-6)
+                    && n.get(drop_axis).is_some_and(|&v| v > 0.0)
+            }) {
+                let val_j = norms[j][drop_axis];
+                let t = (0.0 - val_i) / (val_j - val_i);
+                let mut user_loc = origin_loc.clone();
+                if let Some(&u_keep) = sample_locs[i].get(keep_axis) {
+                    user_loc.insert(keep_axis.clone(), u_keep);
+                }
+                if let Some(ax) = axes.and_then(|a| a.axis(drop_axis)) {
+                    user_loc.insert(drop_axis.clone(), ax.default);
+                }
+                added.insert(tkey);
+                out.push((user_loc, i, j, t));
+            }
+        }
+    }
+    out
+}
+
+/// Snapshot of a full glyph state used as a master in `VariationModel`.
+#[derive(Clone, Debug)]
+struct MasterState {
+    norm: NormalizedLoc,
+    width: f64,
+    anchors: BTreeMap<String, [f64; 2]>,
+    components: Vec<[f64; 6]>,
+    rows: BTreeMap<String, BTreeMap<String, Vec<[f64; 2]>>>,
+}
+
+impl MasterState {
+    fn from_origin(glyph: &Glyph) -> Self {
+        let mut rows = BTreeMap::new();
+        for contour in &glyph.origin.contours {
+            let mut cmap = BTreeMap::new();
+            for seg in &contour.segments {
+                if let Some(key) = seg.sample_key() {
+                    cmap.insert(key.to_owned(), seg.coords());
+                }
+            }
+            rows.insert(contour.id.clone(), cmap);
+        }
+        let components = glyph
+            .origin
+            .components
+            .iter()
+            .map(VarcComponent::to_affine)
+            .collect();
+        Self {
+            norm: NormalizedLoc::new(),
+            width: glyph.origin.width,
+            anchors: glyph.origin.anchors.clone(),
+            components,
+            rows,
+        }
+    }
+
+    fn from_sample(glyph: &Glyph, base: &Self, sample: &Sample, norm: NormalizedLoc) -> Self {
+        let mut state = base.clone();
+        state.norm = norm;
+        if let Some(w) = sample.width {
+            state.width = w;
+        }
+        for (name, pos) in &sample.anchors {
+            state.anchors.insert(name.clone(), *pos);
+        }
+        for (idx, comp) in glyph.origin.components.iter().enumerate() {
+            if let Some(override_comp) = sample.components.get(&comp.id) {
+                state.components[idx] = override_comp.to_affine();
+            }
+        }
+        for (cid, sample_rows) in &sample.contours {
+            if let Some(cur_rows) = state.rows.get_mut(cid) {
+                for (key, pts) in sample_rows {
+                    cur_rows.insert(key.clone(), pts.clone());
+                }
+            }
+        }
+        state
+    }
+
+    fn lerp(a: &Self, b: &Self, t: f64, norm: NormalizedLoc) -> Self {
+        let mut out = a.clone();
+        out.norm = norm;
+        out.width = a.width + t * (b.width - a.width);
+        for (name, pos_a) in &a.anchors {
+            if let Some(pos_b) = b.anchors.get(name) {
+                out.anchors.insert(
+                    name.clone(),
+                    [
+                        pos_a[0] + t * (pos_b[0] - pos_a[0]),
+                        pos_a[1] + t * (pos_b[1] - pos_a[1]),
+                    ],
+                );
+            }
+        }
+        for (idx, mat_a) in a.components.iter().enumerate() {
+            let mat_b = b.components[idx];
+            let mut m = [0.0; 6];
+            for k in 0..6 {
+                m[k] = mat_a[k] + t * (mat_b[k] - mat_a[k]);
+            }
+            out.components[idx] = m;
+        }
+        for (cid, rows_a) in &a.rows {
+            if let Some(rows_b) = b.rows.get(cid)
+                && let Some(rows_out) = out.rows.get_mut(cid)
+            {
+                for (key, pts_a) in rows_a {
+                    if let Some(pts_b) = rows_b.get(key)
+                        && let Some(pts_out) = rows_out.get_mut(key)
+                    {
+                        for ((po, pa), pb) in pts_out.iter_mut().zip(pts_a).zip(pts_b) {
+                            po[0] = pa[0] + t * (pb[0] - pa[0]);
+                            po[1] = pa[1] + t * (pb[1] - pa[1]);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn add_scaled(&mut self, delta: &Self, weight: f64) {
+        self.width += weight * delta.width;
+        for (name, d) in &delta.anchors {
+            if let Some(cur) = self.anchors.get_mut(name) {
+                cur[0] += weight * d[0];
+                cur[1] += weight * d[1];
+            }
+        }
+        for (cur, d) in self.components.iter_mut().zip(&delta.components) {
+            for k in 0..6 {
+                cur[k] += weight * d[k];
+            }
+        }
+        for (cid, d_rows) in &delta.rows {
+            if let Some(cur_rows) = self.rows.get_mut(cid) {
+                for (key, d_pts) in d_rows {
+                    if let Some(cur_pts) = cur_rows.get_mut(key) {
+                        for (c, d) in cur_pts.iter_mut().zip(d_pts) {
+                            c[0] += weight * d[0];
+                            c[1] += weight * d[1];
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn sub(&self, other: &Self) -> Self {
+        let mut out = self.clone();
+        out.add_scaled(other, -1.0);
+        out
+    }
+}
+
+/// Evaluate a glyph at user-space coordinates `at`, applying the full OpenType `VariationModel`,
+/// sparse regional `deltas`, and multi-axis HOI `trajectories`.
 pub fn evaluate_glyph(
     doc: &Document,
     style_name: Option<&str>,
@@ -51,6 +393,78 @@ pub fn evaluate_glyph(
         .glyph(style_name, glyph_name)
         .ok_or_else(|| format!("glyph {glyph_name:?} not found"))?;
     evaluate_glyph_inner(glyph, doc.axes.as_ref(), at)
+}
+
+/// Evaluate a directional kerning table at user-space coordinates `at`.
+pub fn evaluate_kerning(
+    axes: Option<&AxesDocument>,
+    table: &KerningTable,
+    at: &CoordMap,
+) -> Result<BTreeMap<(String, String), f64>, String> {
+    let default_loc = axes.map(AxesDocument::default_location).unwrap_or_default();
+    let mut query = default_loc.clone();
+    for (k, v) in at {
+        query.insert(k.clone(), *v);
+    }
+    let query_norm = normalize_location(axes, &default_loc, &query);
+
+    let mut out = BTreeMap::new();
+    for pair in &table.pairs {
+        let mut user_locs: Vec<CoordMap> = Vec::new();
+        let mut norms: Vec<NormalizedLoc> = Vec::new();
+        let mut vals: Vec<f64> = Vec::new();
+        let mut has_origin = false;
+
+        for (loc_key_str, &val) in &pair.2 {
+            let loc = crate::model::LocationSpec::Bookmark(loc_key_str.clone()).resolve(axes)?;
+            let norm = normalize_location(axes, &default_loc, &loc);
+            if norm.is_empty() {
+                has_origin = true;
+            }
+            user_locs.push(loc);
+            norms.push(norm);
+            vals.push(val);
+        }
+        if !has_origin {
+            user_locs.insert(0, default_loc.clone());
+            norms.insert(0, NormalizedLoc::new());
+            vals.insert(0, 0.0);
+        }
+
+        // Synthesize missing orthogonal brackets (e.g., normal-width Bold/Black kerning).
+        let brackets = missing_orthogonal_brackets(axes, &default_loc, &user_locs);
+        for (u_loc, i, j, t) in brackets {
+            let norm = normalize_location(axes, &default_loc, &u_loc);
+            let v = vals[i] + t * (vals[j] - vals[i]);
+            norms.push(norm);
+            vals.push(v);
+        }
+
+        let (order, supports) = compute_master_supports(&norms);
+        let mut deltas: Vec<f64> = Vec::with_capacity(order.len());
+        for (pos_i, &idx_i) in order.iter().enumerate() {
+            let mut d = vals[idx_i];
+            for pos_j in 0..pos_i {
+                let s = support_scalar(&supports[pos_j], &norms[idx_i]);
+                if s != 0.0 {
+                    d -= s * deltas[pos_j];
+                }
+            }
+            deltas.push(d);
+        }
+
+        let mut value = 0.0;
+        for (pos, &d) in deltas.iter().enumerate() {
+            let s = support_scalar(&supports[pos], &query_norm);
+            if s != 0.0 {
+                value += s * d;
+            }
+        }
+        if value.abs() > 1e-6 {
+            out.insert((pair.0.clone(), pair.1.clone()), value);
+        }
+    }
+    Ok(out)
 }
 
 fn evaluate_glyph_inner(
@@ -66,85 +480,118 @@ fn evaluate_glyph_inner(
     for (k, v) in at {
         query.insert(k.clone(), *v);
     }
+    let query_norm = normalize_location(axes, &origin_loc, &query);
 
-    // Working coordinate buffer keyed by `contour_id -> segment_key -> Vec<[f64; 2]>`.
-    let mut width = glyph.origin.width;
-    let mut anchors = glyph.origin.anchors.clone();
-    let mut coords: BTreeMap<String, BTreeMap<String, Vec<[f64; 2]>>> = BTreeMap::new();
+    let origin_state = MasterState::from_origin(glyph);
 
-    for contour in &glyph.origin.contours {
-        let mut rows = BTreeMap::new();
-        for seg in &contour.segments {
-            if let Some(key) = seg.sample_key() {
-                rows.insert(key.to_owned(), seg.coords());
-            }
+    // 1. Separate full variation masters from sparse delta samples.
+    let mut full_user_locs: Vec<CoordMap> = vec![origin_loc.clone()];
+    let mut full_states: Vec<MasterState> = vec![origin_state.clone()];
+    let mut sparse_samples: Vec<&Sample> = Vec::new();
+
+    for sample in &glyph.samples {
+        if sample.deltas.is_some()
+            && sample.contours.is_empty()
+            && sample.width.is_none()
+            && sample.anchors.is_empty()
+            && sample.components.is_empty()
+        {
+            sparse_samples.push(sample);
+            continue;
         }
-        coords.insert(contour.id.clone(), rows);
+        let sample_loc = sample.at.resolve(axes)?;
+        let norm = normalize_location(axes, &origin_loc, &sample_loc);
+        if norm.is_empty() {
+            continue;
+        }
+        let state = MasterState::from_sample(glyph, &origin_state, sample, norm);
+        full_user_locs.push(sample_loc);
+        full_states.push(state);
+        if sample.deltas.is_some() {
+            sparse_samples.push(sample);
+        }
     }
 
-    // 1. Apply full variation samples and sparse delta samples using OpenType regional support tents.
-    for sample in &glyph.samples {
+    // Auto-synthesize missing orthogonal axis-default brackets (e.g., Blocksync `(wdth=100, wght=700/900)`).
+    let brackets = missing_orthogonal_brackets(axes, &origin_loc, &full_user_locs);
+    for (u_loc, i, j, t) in brackets {
+        let norm = normalize_location(axes, &origin_loc, &u_loc);
+        let interp = MasterState::lerp(&full_states[i], &full_states[j], t, norm);
+        full_states.push(interp);
+    }
+
+    // Solve exact OpenType `VariationModel` master supports and deltas.
+    let norms: Vec<NormalizedLoc> = full_states.iter().map(|s| s.norm.clone()).collect();
+    let (order, supports) = compute_master_supports(&norms);
+    let mut master_deltas: Vec<MasterState> = Vec::with_capacity(order.len());
+    for (pos_i, &idx_i) in order.iter().enumerate() {
+        let mut delta = full_states[idx_i].clone();
+        for pos_j in 0..pos_i {
+            let s = support_scalar(&supports[pos_j], &norms[idx_i]);
+            if s != 0.0 {
+                let sub = master_deltas[pos_j].clone();
+                delta.add_scaled(&sub, -s);
+            }
+        }
+        master_deltas.push(delta);
+    }
+
+    // Accumulate full-master variation field at `query_norm`.
+    let mut current = origin_state.sub(&origin_state); // zero-initialized MasterState
+    for (pos, delta) in master_deltas.iter().enumerate() {
+        let s = support_scalar(&supports[pos], &query_norm);
+        if s != 0.0 {
+            current.add_scaled(delta, s);
+        }
+    }
+
+    let mut width = current.width;
+    let mut anchors = current.anchors;
+    let mut coords = current.rows;
+    let components: Vec<VarcComponent> = glyph
+        .origin
+        .components
+        .iter()
+        .zip(&current.components)
+        .map(|(orig_comp, &mat)| {
+            let mut c = orig_comp.clone();
+            c.affine = Some(mat);
+            c.translate = [mat[4], mat[5]];
+            c
+        })
+        .collect();
+
+    // 2. Apply sparse regional `deltas` using explicit user-space tents or normalized default tents.
+    for sample in sparse_samples {
+        let Some(deltas) = &sample.deltas else {
+            continue;
+        };
         let sample_loc = sample.at.resolve(axes)?;
-        let weight = sample_scalar(axes, &origin_loc, &sample_loc, &sample.support, &query);
+        let weight = sparse_sample_scalar(axes, &origin_loc, &sample_loc, &sample.support, &query);
         if weight.abs() < 1e-9 {
             continue;
         }
-        if let Some(sample_w) = sample.width {
-            width += weight * (sample_w - glyph.origin.width);
+        if let Some(dw) = deltas.width {
+            width += weight * dw;
         }
-        for (name, pos) in &sample.anchors {
-            if let Some(orig) = glyph.origin.anchors.get(name)
-                && let Some(cur) = anchors.get_mut(name)
-            {
-                cur[0] += weight * (pos[0] - orig[0]);
-                cur[1] += weight * (pos[1] - orig[1]);
+        for (name, delta) in &deltas.anchors {
+            if let Some(cur) = anchors.get_mut(name) {
+                cur[0] += weight * delta[0];
+                cur[1] += weight * delta[1];
             }
         }
-        for (cid, sample_rows) in &sample.contours {
-            let Some(orig_contour) = glyph.origin.contours.iter().find(|c| &c.id == cid) else {
-                continue;
-            };
-            let Some(cur_rows) = coords.get_mut(cid) else {
-                continue;
-            };
-            for seg in &orig_contour.segments {
-                let Some(key) = seg.sample_key() else {
-                    continue;
-                };
-                if let (Some(sample_pts), Some(cur_pts)) =
-                    (sample_rows.get(key), cur_rows.get_mut(key))
-                {
-                    let orig_pts = seg.coords();
-                    for ((cur, orig), target) in cur_pts.iter_mut().zip(&orig_pts).zip(sample_pts) {
-                        cur[0] += weight * (target[0] - orig[0]);
-                        cur[1] += weight * (target[1] - orig[1]);
-                    }
-                }
-            }
-        }
-        if let Some(deltas) = &sample.deltas {
-            if let Some(dw) = deltas.width {
-                width += weight * dw;
-            }
-            for (name, delta) in &deltas.anchors {
-                if let Some(cur) = anchors.get_mut(name) {
-                    cur[0] += weight * delta[0];
-                    cur[1] += weight * delta[1];
-                }
-            }
-            for (target, delta) in &deltas.nodes {
-                apply_node_delta(
-                    &glyph.origin.contours,
-                    &mut coords,
-                    target,
-                    [weight * delta[0], weight * delta[1]],
-                    true,
-                );
-            }
+        for (target, delta) in &deltas.nodes {
+            apply_node_delta(
+                &glyph.origin.contours,
+                &mut coords,
+                target,
+                [weight * delta[0], weight * delta[1]],
+                true,
+            );
         }
     }
 
-    // 2. Apply multi-axis Higher-Order Interpolation (HOI) nonlinear deviations.
+    // 3. Apply multi-axis Higher-Order Interpolation (HOI) nonlinear deviations.
     for traj in &glyph.trajectories {
         if traj.suspended.is_some() {
             continue;
@@ -162,7 +609,6 @@ fn evaluate_glyph_inner(
             continue;
         }
 
-        // Orthogonal axis support tent scalar `S_perp`.
         let mut s_perp = 1.0;
         for (orth_axis, &[min, peak, max]) in &traj.support {
             let val = query.get(orth_axis).copied().unwrap_or(peak);
@@ -174,7 +620,6 @@ fn evaluate_glyph_inner(
 
         let s = traj.timing.progress(t);
 
-        // Compute base endpoint positions `(P0, P1)` at the current orthogonal coordinates.
         let mut loc_lower = query.clone();
         loc_lower.insert(traj.axis.clone(), a0);
         let mut loc_upper = query.clone();
@@ -220,27 +665,43 @@ fn evaluate_glyph_inner(
             }
             TrajectoryCurve::CircularArc { center, direction } => {
                 let clockwise = direction == "cw";
-                let target_keys: Vec<String> = base_p0
-                    .keys()
-                    .filter(|k| matches_any_pattern(k, &traj.targets))
-                    .cloned()
-                    .collect();
-                for target in target_keys {
-                    let (Some(&p0), Some(&p1)) = (base_p0.get(&target), base_p1.get(&target))
+                let rows_p0 = evaluate_linear_rows(glyph, axes, &loc_lower)?;
+                let rows_p1 = evaluate_linear_rows(glyph, axes, &loc_upper)?;
+                for contour in &glyph.origin.contours {
+                    let Some(cur_rows) = coords.get_mut(&contour.id) else {
+                        continue;
+                    };
+                    let (Some(r0), Some(r1)) = (rows_p0.get(&contour.id), rows_p1.get(&contour.id))
                     else {
                         continue;
                     };
-                    let (c1, c2, _sweep) = circular_arc_to_cubic(p0, p1, *center, clockwise);
-                    let (dc1, dc2) = nonlinear_deviations(p0, c1, c2, p1);
-                    let dev = evaluate_multi_axis_deviation(dc1, dc2, s, s_perp);
-                    let carry = traj.handle_policy != HandlePolicy::Explicit;
-                    apply_node_delta(&glyph.origin.contours, &mut coords, &target, dev, carry);
+                    for seg in &contour.segments {
+                        let Some(key) = seg.sample_key() else {
+                            continue;
+                        };
+                        let addr = format!("{}.{key}", contour.id);
+                        if !matches_any_pattern(&addr, &traj.targets) {
+                            continue;
+                        }
+                        if let (Some(pts_cur), Some(pts0), Some(pts1)) =
+                            (cur_rows.get_mut(key), r0.get(key), r1.get(key))
+                        {
+                            for ((cur, &p0), &p1) in pts_cur.iter_mut().zip(pts0).zip(pts1) {
+                                let (c1, c2, _sweep) =
+                                    circular_arc_to_cubic(p0, p1, *center, clockwise);
+                                let (dc1, dc2) = nonlinear_deviations(p0, c1, c2, p1);
+                                let dev = evaluate_multi_axis_deviation(dc1, dc2, s, s_perp);
+                                cur[0] += dev[0];
+                                cur[1] += dev[1];
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 
-    // 3. Reconstruct exact `kurbo::BezPath` contours.
+    // 4. Reconstruct exact `kurbo::BezPath` contours.
     let mut out_contours = Vec::with_capacity(glyph.origin.contours.len());
     for contour in &glyph.origin.contours {
         let rows = &coords[&contour.id];
@@ -255,7 +716,9 @@ fn evaluate_glyph_inner(
     Ok(EvaluatedGlyph {
         width,
         anchors,
+        components,
         contours: out_contours,
+        contour_rows: coords,
     })
 }
 
@@ -276,7 +739,18 @@ fn evaluate_linear_nodes(
     Ok(map)
 }
 
-fn sample_scalar(
+fn evaluate_linear_rows(
+    glyph: &Glyph,
+    axes: Option<&AxesDocument>,
+    at: &CoordMap,
+) -> Result<ContourRows, String> {
+    let mut temp = glyph.clone();
+    temp.trajectories.clear();
+    let eval = evaluate_glyph_inner(&temp, axes, at)?;
+    Ok(eval.contour_rows)
+}
+
+fn sparse_sample_scalar(
     axes: Option<&AxesDocument>,
     origin_loc: &CoordMap,
     sample_loc: &CoordMap,
@@ -294,27 +768,17 @@ fn sample_scalar(
     let mut scalar = 1.0;
     let mut active_axis = false;
     for (axis_tag, &peak) in sample_loc {
-        let orig = origin_loc.get(axis_tag).copied().unwrap_or(peak);
+        let orig = origin_loc
+            .get(axis_tag)
+            .copied()
+            .or_else(|| axes.and_then(|a| a.axis(axis_tag)).map(|ax| ax.default))
+            .unwrap_or(peak);
         if (peak - orig).abs() < 1e-9 {
             continue;
         }
         active_axis = true;
         let q = query.get(axis_tag).copied().unwrap_or(orig);
-        let (min, max) = if peak > orig {
-            let axis_max = axes
-                .and_then(|a| a.axis(axis_tag))
-                .map_or(peak, |ax| ax.max)
-                .max(peak);
-            (orig, axis_max + (axis_max - orig).max(1.0))
-        } else {
-            let axis_min = axes
-                .and_then(|a| a.axis(axis_tag))
-                .map_or(peak, |ax| ax.min)
-                .min(peak);
-            (axis_min - (orig - axis_min).max(1.0), orig)
-        };
         let t = ((q - orig) / (peak - orig)).clamp(0.0, 1.0);
-        let _ = (min, max);
         scalar *= t;
     }
     if active_axis { scalar } else { 0.0 }

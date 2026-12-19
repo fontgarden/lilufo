@@ -450,8 +450,40 @@ pub struct VarcComponent {
     pub skew: [f64; 2],
     #[serde(default)]
     pub center: [f64; 2],
+    /// Optional raw 2x3 UFO affine matrix `[xx, xy, yx, yy, dx, dy]` for lossless legacy import.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub affine: Option<[f64; 6]>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub location: CoordMap,
+}
+
+impl VarcComponent {
+    /// Convert this component's placement into a 2x3 affine matrix `[xx, xy, yx, yy, dx, dy]`.
+    pub fn to_affine(&self) -> [f64; 6] {
+        if let Some(m) = self.affine {
+            return m;
+        }
+        let rad = self.rotate.to_radians();
+        let (sin_r, cos_r) = rad.sin_cos();
+        let sx = self.scale[0];
+        let sy = self.scale[1];
+        let tan_kx = self.skew[0].to_radians().tan();
+        let tan_ky = self.skew[1].to_radians().tan();
+        // Scale -> Skew -> Rotate -> Translate around `center`.
+        let a00 = sx;
+        let a01 = sy * tan_kx;
+        let a10 = sx * tan_ky;
+        let a11 = sy;
+        let xx = cos_r * a00 - sin_r * a10;
+        let xy = cos_r * a01 - sin_r * a11;
+        let yx = sin_r * a00 + cos_r * a10;
+        let yy = sin_r * a01 + cos_r * a11;
+        let cx = self.center[0];
+        let cy = self.center[1];
+        let dx = self.translate[0] + cx - (xx * cx + xy * cy);
+        let dy = self.translate[1] + cy - (yx * cx + yy * cy);
+        [xx, xy, yx, yy, dx, dy]
+    }
 }
 
 fn default_scale() -> [f64; 2] {

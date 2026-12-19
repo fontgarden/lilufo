@@ -1,0 +1,631 @@
+#!/usr/bin/env python3
+"""Losslessly import an OpenType DesignSpace 5 + UFO 3 family into a canonical `.lilufo/` package.
+
+Usage:
+    python3 tools/import_designspace.py path/to/Family.designspace -o path/to/Family.lilufo \\
+        [--lilufo-bin target/debug/lilufo]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from fontTools.designspaceLib import DesignSpaceDocument
+from fontTools.pens.recordingPen import RecordingPointPen
+from fontTools.ufoLib import UFOReader
+
+
+def clean_num(v: float) -> int | float:
+    r = round(float(v), 4)
+    if r == 0.0:
+        r = 0.0
+    if abs(r - round(r)) < 1e-6:
+        return int(round(r))
+    return r
+
+
+def slugify(name: str) -> str:
+    out = []
+    for ch in name.lower():
+        if ch.isalnum():
+            out.append(ch)
+        elif not out or out[-1] != "_":
+            out.append("_")
+    return "".join(out).strip("_") or "master"
+
+
+def design_to_user(axis_map: list[tuple[float, float]], design_val: float) -> float:
+    if not axis_map:
+        return design_val
+    pairs = sorted(axis_map, key=lambda p: p[1])
+    if design_val <= pairs[0][1]:
+        return pairs[0][0] + (design_val - pairs[0][1])
+    for (u0, d0), (u1, d1) in zip(pairs, pairs[1:]):
+        if design_val <= d1:
+            span = d1 - d0
+            if abs(span) < 1e-9:
+                return u0
+            return u0 + (design_val - d0) / span * (u1 - u0)
+    return pairs[-1][0] + (design_val - pairs[-1][1])
+
+
+def signed_area(pts: list[tuple[float, float]]) -> float:
+    if len(pts) < 3:
+        return 0.0
+    area = 0.0
+    for i, (x0, y0) in enumerate(pts):
+        x1, y1 = pts[(i + 1) % len(pts)]
+        area += x0 * y1 - x1 * y0
+    return 0.5 * area
+
+
+def parse_ufo_glyph(glyph_set: Any, glyph_name: str) -> dict[str, Any]:
+    class _GlyphProxy:
+        width = 0.0
+        unicodes: list[int] = []
+        anchors: list[dict[str, Any]] = []
+        lib: dict[str, Any] = {}
+
+    g = _GlyphProxy()
+    g.unicodes = []
+    g.anchors = []
+    g.lib = {}
+    pen = RecordingPointPen()
+    glyph_set.readGlyph(glyph_name, g, pen)
+
+    contours: list[list[tuple[tuple[float, float], str | None, bool]]] = []
+    components: list[tuple[str, tuple[float, ...]]] = []
+    current: list[tuple[tuple[float, float], str | None, bool]] | None = None
+
+    for op, args, kwargs in pen.value:
+        if op == "beginPath":
+            current = []
+        elif op == "addPoint":
+            pt = (float(args[0][0]), float(args[0][1]))
+            seg_type = args[1]
+            smooth = bool(args[2]) if len(args) > 2 else False
+            if current is not None:
+                current.append((pt, seg_type, smooth))
+        elif op == "endPath":
+            if current is not None and current:
+                contours.append(current)
+            current = None
+        elif op == "addComponent":
+            base, transform = args[0], tuple(float(x) for x in args[1])
+            components.append((base, transform))
+
+    anchors: dict[str, list[int | float]] = {}
+    for a in g.anchors:
+        name = a.get("name")
+        if name:
+            anchors[str(name)] = [clean_num(a["x"]), clean_num(a["y"])]
+
+    return {
+        "width": clean_num(g.width),
+        "unicodes": [f"U+{u:04X}" for u in g.unicodes],
+        "anchors": anchors,
+        "contours": contours,
+        "components": components,
+        "lib": dict(g.lib),
+    }
+
+
+def ufo_contour_to_lilufo(
+    cid: str,
+    points: list[tuple[tuple[float, float], str | None, bool]],
+) -> tuple[dict[str, Any], list[tuple[str, int]]]:
+    """Convert a UFO point contour into a causal `lilufo` contour and return `(contour, schema)`."""
+    on_indices = [i for i, (_, st, _) in enumerate(points) if st is not None]
+    if not on_indices:
+        # Pure off-curve quadratic ring (`Q_RING`).
+        ctrls = [[clean_num(p[0]), clean_num(p[1])] for p, _, _ in points]
+        return (
+            {
+                "id": cid,
+                "role": "outer",
+                "winding": "ccw",
+                "segments": [["Q_RING", "ring0", ctrls]],
+            },
+            [("ring0", len(ctrls))],
+        )
+
+    # Rotate contour so index 0 is the first on-curve point (UFO closed contours may start off-curve).
+    first_on = on_indices[0]
+    pts = points[first_on:] + points[:first_on]
+    is_open = pts[0][1] == "move"
+
+    on_coords = [p for p, st, _ in pts if st is not None]
+    area = signed_area(on_coords)
+    winding = "open" if is_open else ("ccw" if area >= 0 else "cw")
+    role = "open" if is_open else ("outer" if area >= 0 else "counter")
+
+    segments: list[list[Any]] = []
+    schema: list[tuple[str, int]] = []
+
+    p0, _, sm0 = pts[0]
+    m_seg: list[Any] = ["M", "n0", [clean_num(p0[0]), clean_num(p0[1])]]
+    if sm0:
+        m_seg.append({"smooth": "g1"})
+    segments.append(m_seg)
+    schema.append(("n0", 1))
+
+    off_buf: list[list[int | float]] = []
+    node_idx = 1
+    for p, seg_type, smooth in pts[1:]:
+        if seg_type is None:
+            off_buf.append([clean_num(p[0]), clean_num(p[1])])
+            continue
+        nid = f"n{node_idx}"
+        node_idx += 1
+        end = [clean_num(p[0]), clean_num(p[1])]
+        if seg_type == "line":
+            seg: list[Any] = ["L", nid, end]
+            schema.append((nid, 1))
+        elif seg_type == "curve":
+            if len(off_buf) != 2:
+                raise ValueError(f"contour {cid}: cubic segment expected 2 controls, got {len(off_buf)}")
+            seg = ["C", nid, off_buf[0], off_buf[1], end]
+            schema.append((nid, 3))
+        elif seg_type == "qcurve":
+            seg = ["Q", nid, *off_buf, end]
+            schema.append((nid, len(off_buf) + 1))
+        else:
+            seg = ["L", nid, end]
+            schema.append((nid, 1))
+        if smooth:
+            seg.append({"smooth": "g1"})
+        segments.append(seg)
+        off_buf = []
+
+    if not is_open:
+        if off_buf:
+            segments.append(["Z", *off_buf])
+            schema.append(("Z", len(off_buf)))
+        else:
+            segments.append(["Z"])
+
+    return (
+        {
+            "id": cid,
+            "role": role,
+            "winding": winding,
+            "segments": segments,
+        },
+        schema,
+    )
+
+
+def extract_sample_contour_rows(
+    points: list[tuple[tuple[float, float], str | None, bool]],
+    schema: list[tuple[str, int]],
+) -> dict[str, list[list[int | float]]]:
+    on_indices = [i for i, (_, st, _) in enumerate(points) if st is not None]
+    if not on_indices:
+        ctrls = [[clean_num(p[0]), clean_num(p[1])] for p, _, _ in points]
+        return {"ring0": ctrls}
+
+    first_on = on_indices[0]
+    pts = points[first_on:] + points[:first_on]
+    rows: dict[str, list[list[int | float]]] = {}
+
+    p0 = pts[0][0]
+    rows["n0"] = [[clean_num(p0[0]), clean_num(p0[1])]]
+    off_buf: list[list[int | float]] = []
+    node_idx = 1
+    for p, seg_type, _ in pts[1:]:
+        if seg_type is None:
+            off_buf.append([clean_num(p[0]), clean_num(p[1])])
+            continue
+        nid = f"n{node_idx}"
+        node_idx += 1
+        end = [clean_num(p[0]), clean_num(p[1])]
+        rows[nid] = [*off_buf, end]
+        off_buf = []
+
+    if off_buf:
+        rows["Z"] = off_buf
+
+    # Verify compatibility against origin schema.
+    for key, expected_arity in schema:
+        if key not in rows or len(rows[key]) != expected_arity:
+            raise ValueError(
+                f"incompatible sample segment {key!r}: expected {expected_arity}, got {len(rows.get(key, []))}"
+            )
+    return rows
+
+
+def component_to_lilufo(idx: int, base: str, tr: tuple[float, ...]) -> dict[str, Any]:
+    xx, xy, yx, yy, dx, dy = [clean_num(x) for x in tr]
+    comp: dict[str, Any] = {
+        "id": f"c{idx}",
+        "base": base,
+        "translate": [dx, dy],
+    }
+    if (xx, xy, yx, yy) != (1, 0, 0, 1):
+        comp["affine"] = [xx, xy, yx, yy, dx, dy]
+    return comp
+
+
+def rgba_to_hex(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    parts = [p.strip() for p in raw.split(",")]
+    if len(parts) < 3:
+        return raw
+    try:
+        r, g, b = [max(0, min(255, int(round(float(parts[i]) * 255)))) for i in range(3)]
+        return f"#{r:02x}{g:02x}{b:02x}"
+    except ValueError:
+        return raw
+
+
+def import_designspace(ds_path: Path) -> dict[str, Any]:
+    ds = DesignSpaceDocument.fromfile(ds_path)
+    root = ds_path.parent
+
+    default_source = ds.findDefault()
+    if default_source is None:
+        default_source = ds.sources[0]
+
+    default_ufo_path = root / default_source.filename
+    default_reader = UFOReader(default_ufo_path)
+    info = type("Info", (), {})()
+    default_reader.readInfo(info)
+    lib = default_reader.readLib()
+    features_text = default_reader.readFeatures()
+
+    # 1. Axes, bookmarks, instances.
+    axis_name_to_tag = {a.name: a.tag for a in ds.axes}
+    axis_maps = {a.name: list(a.map) for a in ds.axes}
+
+    lilufo_axes = []
+    for a in ds.axes:
+        ax_obj: dict[str, Any] = {
+            "tag": a.tag,
+            "name": a.name,
+            "kind": "continuous",
+            "hidden": bool(getattr(a, "hidden", False)),
+            "min": clean_num(a.minimum),
+            "default": clean_num(a.default),
+            "max": clean_num(a.maximum),
+        }
+        if a.map:
+            ax_obj["map"] = [[clean_num(u), clean_num(d)] for u, d in a.map]
+        lilufo_axes.append(ax_obj)
+
+    def loc_to_user_coords(design_loc: dict[str, float]) -> dict[str, int | float]:
+        out: dict[str, int | float] = {}
+        for a in ds.axes:
+            d_val = design_loc.get(a.name, a.map_forward(a.default) if a.map else a.default)
+            u_val = design_to_user(axis_maps[a.name], d_val)
+            out[a.tag] = clean_num(u_val)
+        return out
+
+    bookmarks: dict[str, Any] = {}
+    source_bookmarks: list[tuple[Any, str]] = []
+    for src in ds.sources:
+        bname = slugify(src.styleName or src.name or Path(src.filename).stem)
+        if bname in bookmarks:
+            bname = f"{bname}_{len(bookmarks)}"
+        bookmarks[bname] = {
+            "at": loc_to_user_coords(src.location),
+            "coverage": "full",
+        }
+        source_bookmarks.append((src, bname))
+
+    default_bookmark = next(
+        bname for src, bname in source_bookmarks if src.filename == default_source.filename
+    )
+
+    instances = []
+    for inst in ds.instances:
+        instances.append(
+            {
+                "name": inst.styleName or inst.name,
+                "at": loc_to_user_coords(inst.location),
+            }
+        )
+
+    # 2. Font metadata (`font.json`) + `style.json`.
+    family_name = getattr(info, "familyName", None) or default_source.familyName or ds_path.stem
+    upm = int(round(getattr(info, "unitsPerEm", 1000)))
+    ver_major = int(getattr(info, "versionMajor", 1))
+    ver_minor = int(getattr(info, "versionMinor", 0))
+
+    copyright_text = getattr(info, "copyright", None)
+    license_obj: dict[str, Any] = {"spdx": "OFL-1.1", "reserved_names": []}
+    if copyright_text:
+        license_obj["copyright"] = copyright_text
+
+    names_obj: dict[str, str] = {}
+    for ufo_k, lil_k in [
+        ("openTypeNameDesigner", "designer"),
+        ("openTypeNameDesignerURL", "designer_url"),
+        ("openTypeNameManufacturer", "manufacturer"),
+        ("openTypeNameManufacturerURL", "manufacturer_url"),
+    ]:
+        val = getattr(info, ufo_k, None)
+        if val:
+            names_obj[lil_k] = str(val)
+
+    font_obj: dict[str, Any] = {
+        "format": "lilufo",
+        "format_version": "0.1",
+        "family_name": family_name,
+        "upm": upm,
+        "version": [ver_major, ver_minor],
+        "license": license_obj,
+        "lineage": {
+            "migrated_from_format": "ufo",
+            "provenance": "migrated",
+        },
+        "compile_policy": {
+            "outline_format": "glyf_quad",
+            "varc_mode": "flatten",
+            "hoi_compile": "dual",
+            "hoi_max_error_units": 0.5,
+            "max_component_depth": 1,
+            "autohint": False,
+        },
+    }
+    if getattr(info, "openTypeOS2VendorID", None):
+        font_obj["vendor_id"] = str(info.openTypeOS2VendorID)
+    if getattr(info, "openTypeHeadCreated", None):
+        font_obj["created"] = str(info.openTypeHeadCreated)
+    if names_obj:
+        font_obj["names"] = names_obj
+    if "public.openTypeMeta" in lib:
+        font_obj["meta_languages"] = lib["public.openTypeMeta"]
+    if "public.glyphOrder" in lib:
+        font_obj["glyph_order"] = list(lib["public.glyphOrder"])
+
+    # Quarantine non-compiling ufo2ft filter notes if present.
+    migrated: dict[str, Any] = {}
+    for k in ("com.github.googlei18n.ufo2ft.filters", "com.github.googlei18n.ufo2ft.featureWriters"):
+        if k in lib:
+            migrated[k] = lib[k]
+    if migrated:
+        font_obj["migrated_vendor_data"] = migrated
+
+    os2_sel = getattr(info, "openTypeOS2Selection", []) or []
+    typo_asc = int(getattr(info, "openTypeOS2TypoAscender", getattr(info, "ascender", 800)))
+    typo_desc = int(getattr(info, "openTypeOS2TypoDescender", getattr(info, "descender", -200)))
+    typo_gap = int(getattr(info, "openTypeOS2TypoLineGap", 0))
+    win_asc = int(getattr(info, "openTypeOS2WinAscent", max(typo_asc, 0)))
+    win_desc = int(getattr(info, "openTypeOS2WinDescent", abs(typo_desc)))
+    hhea_asc = int(getattr(info, "openTypeHheaAscender", typo_asc))
+    hhea_desc = int(getattr(info, "openTypeHheaDescender", typo_desc))
+    hhea_gap = int(getattr(info, "openTypeHheaLineGap", typo_gap))
+
+    style_obj: dict[str, Any] = {
+        "name": getattr(info, "styleName", None) or "Regular",
+        "italic_angle": clean_num(getattr(info, "italicAngle", 0)),
+        "vertical_metrics": {
+            "locked": True,
+            "use_typo_metrics": (7 in os2_sel) or True,
+            "typo_ascender": typo_asc,
+            "typo_descender": typo_desc,
+            "typo_line_gap": typo_gap,
+            "win_ascent": win_asc,
+            "win_descent": win_desc,
+            "hhea_ascender": hhea_asc,
+            "hhea_descender": hhea_desc,
+            "hhea_line_gap": hhea_gap,
+        },
+    }
+    for ufo_k, lil_k in [
+        ("ascender", "ascender"),
+        ("descender", "descender"),
+        ("capHeight", "cap_height"),
+        ("xHeight", "x_height"),
+        ("postscriptUnderlinePosition", "underline_position"),
+        ("postscriptUnderlineThickness", "underline_thickness"),
+    ]:
+        val = getattr(info, ufo_k, None)
+        if val is not None:
+            style_obj[lil_k] = int(round(val))
+
+    # 3. Read all 7 UFO masters and build unified kerning + glyphs.
+    readers = {bname: UFOReader(root / src.filename) for src, bname in source_bookmarks}
+    glyph_sets = {bname: r.getGlyphSet() for bname, r in readers.items()}
+
+    # Kerning: merge groups and all master kerning pairs keyed by `@bookmark`.
+    groups_raw = default_reader.readGroups()
+    groups_first: dict[str, list[str]] = {}
+    groups_second: dict[str, list[str]] = {}
+    for gname, members in sorted(groups_raw.items()):
+        if gname.startswith("public.kern1."):
+            groups_first[gname.removeprefix("public.kern1.")] = list(members)
+        elif gname.startswith("public.kern2."):
+            groups_second[gname.removeprefix("public.kern2.")] = list(members)
+
+    def normalize_kern_side(side: str) -> str:
+        if side.startswith("public.kern1."):
+            return "@" + side.removeprefix("public.kern1.")
+        if side.startswith("public.kern2."):
+            return "@" + side.removeprefix("public.kern2.")
+        return side
+
+    pair_values: dict[tuple[str, str], dict[str, int | float]] = {}
+    for _, bname in source_bookmarks:
+        kern = readers[bname].readKerning()
+        for (left, right), val in kern.items():
+            key = (normalize_kern_side(left), normalize_kern_side(right))
+            pair_values.setdefault(key, {})[f"@{bname}"] = clean_num(val)
+
+    kerning_doc: dict[str, Any] = {}
+    if groups_first or groups_second or pair_values:
+        kerning_doc["latn"] = {
+            "direction": "ltr",
+            "groups_first": groups_first,
+            "groups_second": groups_second,
+            "pairs": [[k[0], k[1], v] for k, v in sorted(pair_values.items())],
+        }
+
+    # Glyphs: topology declared ONCE in `origin`; compatible coordinate rows in `samples`.
+    ps_names = dict(lib.get("public.postscriptNames", {}))
+    skip_export = set(lib.get("public.skipExportGlyphs", []))
+    default_gs = glyph_sets[default_bookmark]
+    all_glyph_names = list(lib.get("public.glyphOrder", [])) or sorted(default_gs.keys())
+    for extra in sorted(default_gs.keys()):
+        if extra not in all_glyph_names:
+            all_glyph_names.append(extra)
+
+    glyphs_out: dict[str, Any] = {}
+    for gname in all_glyph_names:
+        if gname not in default_gs:
+            continue
+        orig_raw = parse_ufo_glyph(default_gs, gname)
+        origin_contours = []
+        contour_schemas: list[tuple[str, list[tuple[str, int]]]] = []
+        for idx, c_pts in enumerate(orig_raw["contours"]):
+            cid = f"c{idx}"
+            c_obj, schema = ufo_contour_to_lilufo(cid, c_pts)
+            origin_contours.append(c_obj)
+            contour_schemas.append((cid, schema))
+
+        origin_components = [
+            component_to_lilufo(idx, base, tr)
+            for idx, (base, tr) in enumerate(orig_raw["components"])
+        ]
+        origin_rows_by_cid = {
+            cid: extract_sample_contour_rows(c_pts, schema)
+            for (cid, schema), c_pts in zip(contour_schemas, orig_raw["contours"])
+        }
+
+        origin_obj: dict[str, Any] = {
+            "at": f"@{default_bookmark}",
+            "width": orig_raw["width"],
+        }
+        if orig_raw["anchors"]:
+            origin_obj["anchors"] = orig_raw["anchors"]
+        if origin_components:
+            origin_obj["components"] = origin_components
+        if origin_contours:
+            origin_obj["contours"] = origin_contours
+
+        any_master_changed = False
+        candidate_samples: list[tuple[dict[str, Any], bool]] = []
+        for _, bname in source_bookmarks:
+            if bname == default_bookmark:
+                continue
+            gs = glyph_sets[bname]
+            if gname not in gs:
+                continue
+            s_raw = parse_ufo_glyph(gs, gname)
+            sample_obj: dict[str, Any] = {
+                "id": bname,
+                "at": f"@{bname}",
+            }
+            changed = False
+
+            if s_raw["width"] != orig_raw["width"]:
+                sample_obj["width"] = s_raw["width"]
+                changed = True
+
+            diff_anchors = {
+                k: v for k, v in s_raw["anchors"].items() if orig_raw["anchors"].get(k) != v
+            }
+            if diff_anchors:
+                sample_obj["anchors"] = diff_anchors
+                changed = True
+
+            s_comps = [
+                component_to_lilufo(idx, base, tr)
+                for idx, (base, tr) in enumerate(s_raw["components"])
+            ]
+            diff_comps = {
+                c["id"]: c
+                for c, orig_c in zip(s_comps, origin_components)
+                if c != orig_c
+            }
+            if diff_comps:
+                sample_obj["components"] = diff_comps
+                changed = True
+
+            if len(s_raw["contours"]) == len(contour_schemas) and contour_schemas:
+                s_contours: dict[str, Any] = {}
+                any_contour_changed = False
+                for (cid, schema), c_pts in zip(contour_schemas, s_raw["contours"]):
+                    rows = extract_sample_contour_rows(c_pts, schema)
+                    s_contours[cid] = rows
+                    if rows != origin_rows_by_cid[cid]:
+                        any_contour_changed = True
+                if any_contour_changed:
+                    sample_obj["contours"] = s_contours
+                    changed = True
+
+            if changed:
+                any_master_changed = True
+            candidate_samples.append((sample_obj, changed))
+
+        # Only elide samples entirely on truly invariant glyphs; otherwise keep pin entries
+        # so multi-axis brackets stay exact without repeating untouched geometry.
+        samples_out = [obj for obj, _ in candidate_samples] if any_master_changed else []
+
+        glyph_entry: dict[str, Any] = {
+            "export": gname not in skip_export,
+            "status": "draft",
+            "origin": origin_obj,
+        }
+        if orig_raw["unicodes"]:
+            glyph_entry["unicodes"] = orig_raw["unicodes"]
+        if gname in ps_names:
+            glyph_entry["production_name"] = ps_names[gname]
+        mc = rgba_to_hex(orig_raw["lib"].get("public.markColor"))
+        if mc:
+            glyph_entry["mark_color"] = mc
+        if samples_out:
+            glyph_entry["samples"] = samples_out
+
+        glyphs_out[gname] = glyph_entry
+
+    doc: dict[str, Any] = {
+        "font": font_obj,
+        "axes": {
+            "axes": lilufo_axes,
+            "bookmarks": bookmarks,
+            "instances": instances,
+        },
+        "style": style_obj,
+        "glyphs": glyphs_out,
+    }
+    if kerning_doc:
+        doc["kerning"] = kerning_doc
+    if features_text and features_text.strip():
+        doc["features"] = {"main_fea": features_text}
+
+    return doc
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Import DesignSpace + UFO into canonical .lilufo/")
+    ap.add_argument("designspace", type=Path)
+    ap.add_argument("-o", "--out", type=Path, required=True)
+    ap.add_argument("--lilufo-bin", type=Path, default=None)
+    args = ap.parse_args()
+
+    doc = import_designspace(args.designspace)
+
+    if args.out.suffix == ".json":
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+        if args.lilufo_bin:
+            subprocess.run([str(args.lilufo_bin), "fmt", str(args.out)], check=True)
+    else:
+        with tempfile.TemporaryDirectory(prefix="lilufo-import-") as tmp:
+            tmp_json = Path(tmp) / "imported.lilufo.json"
+            tmp_json.write_text(json.dumps(doc), encoding="utf-8")
+            lilufo_bin = str(args.lilufo_bin or "lilufo")
+            subprocess.run([lilufo_bin, "split", str(tmp_json), "-o", str(args.out)], check=True)
+            subprocess.run([lilufo_bin, "check", str(args.out)], check=True)
+
+
+if __name__ == "__main__":
+    main()

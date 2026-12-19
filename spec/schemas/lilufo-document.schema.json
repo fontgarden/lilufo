@@ -833,6 +833,12 @@
             }
           ]
         },
+        "created": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "extensions": {
           "type": "object",
           "additionalProperties": true
@@ -846,6 +852,12 @@
         "format_version": {
           "type": "string"
         },
+        "glyph_order": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "license": {
           "$ref": "#/$defs/LicenseInfo"
         },
@@ -858,6 +870,15 @@
               "type": "null"
             }
           ]
+        },
+        "meta_languages": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
         },
         "migrated_vendor_data": {
           "description": "Quarantined non-compiling vault for unmapped legacy vendor fields.",
@@ -899,6 +920,12 @@
           "format": "uint16",
           "maximum": 65535,
           "minimum": 0
+        },
+        "vendor_id": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "version": {
           "type": "array",
@@ -2206,6 +2233,15 @@
       "description": "Style-level header (`style.json`).",
       "type": "object",
       "properties": {
+        "ascender": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768
+        },
         "axis_pins": {
           "description": "Fixed axis coordinates for this style (for example `{\"ital\": 1}`).",
           "type": "object",
@@ -2213,6 +2249,24 @@
             "type": "number",
             "format": "double"
           }
+        },
+        "cap_height": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768
+        },
+        "descender": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768
         },
         "italic_angle": {
           "type": "number",
@@ -2242,6 +2296,15 @@
         },
         "vertical_metrics": {
           "$ref": "#/$defs/VerticalMetrics"
+        },
+        "x_height": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768
         }
       },
       "required": [
@@ -2489,6 +2552,19 @@
       "description": "Decomposed OpenType `VARC` component placement.",
       "type": "object",
       "properties": {
+        "affine": {
+          "description": "Optional raw 2x3 UFO affine matrix `[xx, xy, yx, yy, dx, dy]` for lossless legacy import.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 6,
+          "minItems": 6
+        },
         "base": {
           "type": "string"
         },
