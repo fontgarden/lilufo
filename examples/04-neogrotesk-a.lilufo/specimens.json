@@ -1,0 +1,38 @@
+{
+  "sheets": {
+    "neogrotesk_refs": {
+      "asset": "ref_a_regular_png",
+      "provenance": "public_domain_scan",
+      "width_px": 810,
+      "height_px": 934,
+      "source_note": "Neo-Grotesk Regular lowercase 'a' reference (curved tail spur, open teardrop counter).",
+      "lines": [
+        {
+          "id": "regular_400",
+          "text": "a",
+          "at": {"opsz": 14, "wght": 400},
+          "baseline_px": [[0, 744], [810, 744]],
+          "x_height_px": 636,
+          "px_per_upm": 1.1964
+        }
+      ]
+    },
+    "neogrotesk_refs_black": {
+      "asset": "ref_a_black_png",
+      "provenance": "public_domain_scan",
+      "width_px": 998,
+      "height_px": 1008,
+      "source_note": "Neo-Grotesk Black lowercase 'a' reference (flat flared foot, compact angled counter).",
+      "lines": [
+        {
+          "id": "black_900",
+          "text": "a",
+          "at": {"opsz": 14, "wght": 900},
+          "baseline_px": [[0, 864], [998, 864]],
+          "x_height_px": 639,
+          "px_per_upm": 1.2018
+        }
+      ]
+    }
+  }
+}

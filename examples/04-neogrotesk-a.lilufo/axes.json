@@ -1,0 +1,71 @@
+{
+  "axes": [
+    {
+      "tag": "wght",
+      "name": "Weight",
+      "kind": "continuous",
+      "hidden": false,
+      "min": 100,
+      "default": 400,
+      "max": 900
+    },
+    {
+      "tag": "opsz",
+      "name": "Optical Size",
+      "kind": "continuous",
+      "hidden": false,
+      "min": 14,
+      "default": 14,
+      "max": 144
+    }
+  ],
+  "bookmarks": {
+    "black": {
+      "at": {"opsz": 14, "wght": 900},
+      "coverage": "full"
+    },
+    "black_display": {
+      "at": {"opsz": 144, "wght": 900},
+      "coverage": "full"
+    },
+    "regular": {
+      "at": {"opsz": 14, "wght": 400},
+      "coverage": "full"
+    },
+    "regular_display": {
+      "at": {"opsz": 144, "wght": 400},
+      "coverage": "full"
+    },
+    "thin": {
+      "at": {"opsz": 14, "wght": 100},
+      "coverage": "full"
+    },
+    "thin_display": {
+      "at": {"opsz": 144, "wght": 100},
+      "coverage": "full"
+    }
+  },
+  "instances": [
+    {"name": "Thin", "at": "@thin"},
+    {
+      "name": "Light",
+      "at": {"opsz": 14, "wght": 300}
+    },
+    {"name": "Regular", "at": "@regular"},
+    {
+      "name": "Medium",
+      "at": {"opsz": 14, "wght": 500}
+    },
+    {
+      "name": "SemiBold",
+      "at": {"opsz": 14, "wght": 600}
+    },
+    {
+      "name": "Bold",
+      "at": {"opsz": 14, "wght": 700}
+    },
+    {"name": "Black", "at": "@black"},
+    {"name": "Display Regular", "at": "@regular_display"},
+    {"name": "Display Black", "at": "@black_display"}
+  ]
+}

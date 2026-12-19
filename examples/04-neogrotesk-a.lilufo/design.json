@@ -1,0 +1,16 @@
+{
+  "format_version": "0.1",
+  "provenance": "authored",
+  "grid": {"modulus": 1, "allow_off_grid_handles": true},
+  "continuity_default": "g2",
+  "scripts": {
+    "latn": {
+      "controls": ["A", "a"],
+      "zones": {
+        "baseline": {"y": 0, "overshoot": -14},
+        "cap_height": {"y": 720, "overshoot": 0},
+        "x_height": {"y": 532, "overshoot": 14}
+      }
+    }
+  }
+}

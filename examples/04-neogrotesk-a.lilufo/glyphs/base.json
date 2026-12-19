@@ -1,0 +1,56 @@
+{
+  "format_shard": "glyphs",
+  "glyphs": {
+    ".notdef": {
+      "category": "symbol",
+      "export": true,
+      "status": "approved",
+      "origin": {
+        "at": "@regular",
+        "sha256": "eaea2897ddca6bd5",
+        "width": 600,
+        "contours": [
+          {
+            "id": "outer",
+            "role": "outer",
+            "winding": "ccw",
+            "segments": [
+              ["M", "bl", [60, 0]],
+              ["L", "br", [540, 0]],
+              ["L", "tr", [540, 720]],
+              ["L", "tl", [60, 720]],
+              ["Z"]
+            ]
+          },
+          {
+            "id": "inner",
+            "role": "counter",
+            "parent": "outer",
+            "winding": "cw",
+            "segments": [
+              ["M", "bl", [120, 60]],
+              ["L", "tl", [120, 660]],
+              ["L", "tr", [480, 660]],
+              ["L", "br", [480, 60]],
+              ["Z"]
+            ]
+          }
+        ]
+      }
+    },
+    "space": {
+      "unicodes": ["U+0020"],
+      "category": "separator",
+      "export": true,
+      "status": "approved",
+      "origin": {"at": "@regular", "sha256": "350b81c7173f47f2", "width": 260, "contours": []},
+      "samples": [
+        {"id": "thin", "at": "@thin", "sha256": "6654350486bb9c2f", "width": 250},
+        {"id": "black", "at": "@black", "sha256": "62f4dfd944c414d9", "width": 280},
+        {"id": "thin_display", "at": "@thin_display", "sha256": "ea439ecb2ede65a3", "width": 220},
+        {"id": "regular_display", "at": "@regular_display", "sha256": "7edacc01fca52ddd", "width": 230},
+        {"id": "black_display", "at": "@black_display", "sha256": "c75571da08222174", "width": 248}
+      ]
+    }
+  }
+}

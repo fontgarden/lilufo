@@ -1,0 +1,25 @@
+{
+  "format": "lilufo",
+  "format_version": "0.1",
+  "family_name": "NeoGrotesk HOI Lab",
+  "upm": 1000,
+  "version": [0, 1],
+  "vendor_id": "FGDN",
+  "license": {"spdx": "OFL-1.1", "copyright": "Copyright 2026 The lilufo Authors"},
+  "glyph_order": [".notdef", "space", "A", "a"],
+  "compile_policy": {"outline_format": "glyf_quad", "varc_mode": "flatten", "hoi_compile": "dual", "hoi_max_error_units": 0.5},
+  "assets": {
+    "ref_a_black_png": {
+      "sha256": "3c5516a14c5de0de6ffc4679f0f2fab84e1d6a222ac8d7d0c17a39ccdc177211",
+      "size": 32778,
+      "media_type": "image/png",
+      "uri": "assets/ref-neogrotesk-a-black.png"
+    },
+    "ref_a_regular_png": {
+      "sha256": "47272be110a7d22eb31cffbd19ff0083899ccc3c94dc596ee6be6940c44b2d61",
+      "size": 29396,
+      "media_type": "image/png",
+      "uri": "assets/ref-neogrotesk-a-regular.png"
+    }
+  }
+}

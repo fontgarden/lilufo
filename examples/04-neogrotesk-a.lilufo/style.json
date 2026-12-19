@@ -1,0 +1,22 @@
+{
+  "name": "Upright",
+  "italic_angle": 0,
+  "vertical_metrics": {
+    "locked": true,
+    "use_typo_metrics": true,
+    "typo_ascender": 800,
+    "typo_descender": -200,
+    "typo_line_gap": 0,
+    "win_ascent": 960,
+    "win_descent": 240,
+    "hhea_ascender": 800,
+    "hhea_descender": -200,
+    "hhea_line_gap": 0
+  },
+  "ascender": 800,
+  "descender": -200,
+  "cap_height": 720,
+  "x_height": 532,
+  "underline_position": -100,
+  "underline_thickness": 50
+}

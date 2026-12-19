@@ -1,0 +1,497 @@
+{
+  "format_shard": "glyphs",
+  "glyphs": {
+    "A": {
+      "unicodes": ["U+0041"],
+      "script": "latn",
+      "category": "letter",
+      "export": true,
+      "status": "draft",
+      "note": "Neo-Grotesk capital 'A' with HOI crossbar & inner-apex counter preservation from Regular to Black.",
+      "origin": {
+        "at": "@regular",
+        "sha256": "7d7e7aefbd7cff16",
+        "width": 668,
+        "anchors": {"bottom": [334, 0], "top": [334, 720]},
+        "contours": [
+          {
+            "id": "outer",
+            "role": "outer",
+            "winding": "ccw",
+            "segments": [
+              ["M", "foot_l_out", [36, 0]],
+              ["L", "foot_l_in", [122, 0]],
+              ["L", "bar_bot_l", [192, 216]],
+              ["L", "bar_bot_r", [476, 216]],
+              ["L", "foot_r_in", [546, 0]],
+              ["L", "foot_r_out", [632, 0]],
+              ["L", "apex_r", [388, 720]],
+              ["L", "apex_l", [280, 720]],
+              ["Z"]
+            ]
+          },
+          {
+            "id": "counter",
+            "role": "counter",
+            "parent": "outer",
+            "winding": "cw",
+            "segments": [
+              ["M", "c_bot_l", [216, 290]],
+              ["L", "c_apex", [334, 641]],
+              ["L", "c_bot_r", [452, 290]],
+              ["Z"]
+            ]
+          }
+        ]
+      },
+      "samples": [
+        {
+          "id": "thin",
+          "at": "@thin",
+          "sha256": "098fe5dc554b9f34",
+          "width": 636,
+          "anchors": {"bottom": [318, 0], "top": [318, 720]},
+          "contours": {
+            "counter": {
+              "c_apex": [[318, 687]],
+              "c_bot_l": [[164, 258]],
+              "c_bot_r": [[472, 258]]
+            },
+            "outer": {
+              "apex_l": [[295, 720]],
+              "apex_r": [[341, 720]],
+              "bar_bot_l": [[152, 224]],
+              "bar_bot_r": [[484, 224]],
+              "foot_l_in": [[76, 0]],
+              "foot_l_out": [[40, 0]],
+              "foot_r_in": [[560, 0]],
+              "foot_r_out": [[596, 0]]
+            }
+          }
+        },
+        {
+          "id": "black",
+          "at": "@black",
+          "sha256": "23c929965e5d1b02",
+          "width": 716,
+          "anchors": {"bottom": [358, 0], "top": [358, 720]},
+          "contours": {
+            "counter": {
+              "c_apex": [[358, 540]],
+              "c_bot_l": [[309, 310]],
+              "c_bot_r": [[407, 310]]
+            },
+            "outer": {
+              "apex_l": [[240, 720]],
+              "apex_r": [[476, 720]],
+              "bar_bot_l": [[274, 188]],
+              "bar_bot_r": [[442, 188]],
+              "foot_l_in": [[220, 0]],
+              "foot_l_out": [[24, 0]],
+              "foot_r_in": [[496, 0]],
+              "foot_r_out": [[692, 0]]
+            }
+          }
+        },
+        {
+          "id": "thin_display",
+          "at": "@thin_display",
+          "sha256": "e73c15454112ff1c",
+          "width": 610,
+          "anchors": {"bottom": [305, 0], "top": [305, 720]},
+          "contours": {
+            "counter": {
+              "c_apex": [[305, 688]],
+              "c_bot_l": [[145, 250]],
+              "c_bot_r": [[465, 250]]
+            },
+            "outer": {
+              "apex_l": [[286, 720]],
+              "apex_r": [[324, 720]],
+              "bar_bot_l": [[136, 222]],
+              "bar_bot_r": [[474, 222]],
+              "foot_l_in": [[60, 0]],
+              "foot_l_out": [[30, 0]],
+              "foot_r_in": [[550, 0]],
+              "foot_r_out": [[580, 0]]
+            }
+          }
+        },
+        {
+          "id": "regular_display",
+          "at": "@regular_display",
+          "sha256": "1aaa462fe34a339c",
+          "width": 640,
+          "anchors": {"bottom": [320, 0], "top": [320, 720]},
+          "contours": {
+            "counter": {
+              "c_apex": [[320, 643]],
+              "c_bot_l": [[200, 278]],
+              "c_bot_r": [[440, 278]]
+            },
+            "outer": {
+              "apex_l": [[269, 720]],
+              "apex_r": [[371, 720]],
+              "bar_bot_l": [[179, 214]],
+              "bar_bot_r": [[461, 214]],
+              "foot_l_in": [[110, 0]],
+              "foot_l_out": [[26, 0]],
+              "foot_r_in": [[530, 0]],
+              "foot_r_out": [[614, 0]]
+            }
+          }
+        },
+        {
+          "id": "black_display",
+          "at": "@black_display",
+          "sha256": "ca4f9060b50cae49",
+          "width": 688,
+          "anchors": {"bottom": [344, 0], "top": [344, 720]},
+          "contours": {
+            "counter": {
+              "c_apex": [[344, 543]],
+              "c_bot_l": [[294, 298]],
+              "c_bot_r": [[394, 298]]
+            },
+            "outer": {
+              "apex_l": [[230, 720]],
+              "apex_r": [[458, 720]],
+              "bar_bot_l": [[263, 188]],
+              "bar_bot_r": [[425, 188]],
+              "foot_l_in": [[210, 0]],
+              "foot_l_out": [[18, 0]],
+              "foot_r_in": [[478, 0]],
+              "foot_r_out": [[670, 0]]
+            }
+          }
+        }
+      ],
+      "trajectories": [
+        {
+          "id": "cap_a_counter_and_bar_hoi",
+          "axis": "wght",
+          "span": ["@regular", "@black"],
+          "frame": "chord",
+          "handle_policy": "explicit",
+          "curve": {
+            "kind": "cubic_bezier",
+            "controls": {
+              "counter.c_apex": [[0.14, 0], [0.46, 0]],
+              "counter.c_bot_l": [[0.14, 0], [0.46, 0]],
+              "counter.c_bot_r": [[0.14, 0], [0.46, 0]],
+              "outer.bar_bot_l": [[0.14, 0], [0.46, 0]],
+              "outer.bar_bot_r": [[0.14, 0], [0.46, 0]]
+            }
+          },
+          "timing": "linear"
+        }
+      ]
+    },
+    "a": {
+      "unicodes": ["U+0061"],
+      "script": "latn",
+      "category": "letter",
+      "export": true,
+      "status": "draft",
+      "note": "Classic Neo-Grotesk double-story 'a' solving Regular curved-tail to Black flat-foot and counter collapse via cubic HOI trajectories.",
+      "origin": {
+        "at": "@regular",
+        "sha256": "7cf608caf43600c4",
+        "width": 584,
+        "anchors": {"bottom": [260, 0], "top": [292, 546]},
+        "contours": [
+          {
+            "id": "outer",
+            "role": "outer",
+            "winding": "ccw",
+            "segments": [
+              ["M", "bowl_bot", [220, -14], {"smooth": "g2", "tangent": "h"}],
+              ["C", "bowl_crotch", [327, -14], [371, 39], [404, 78], {"smooth": "corner"}],
+              ["C", "foot_in", [405, 51], [412, 39], [414, 18], {"smooth": "g1"}],
+              ["C", "tail_bot", [438, -2], [452, -12], [484, -12], {"smooth": "g2", "tangent": "h"}],
+              ["C", "tail_tip_bot", [506, -12], [519, -6], [534, -4], {"smooth": "corner"}],
+              ["L", "tail_tip_top", [534, 58], {"smooth": "corner"}],
+              ["C", "stem_low", [495, 66], [480, 99], [480, 128], {"smooth": "g1", "tangent": "v"}],
+              ["L", "stem_top", [480, 396], {"smooth": "g1", "tangent": "v"}],
+              ["C", "arch_top", [480, 480], [397, 546], [292, 546], {"smooth": "g2", "tangent": "h"}],
+              ["C", "term_out", [162, 546], [86, 468], [68, 360], {"smooth": "corner"}],
+              ["L", "term_in", [148, 360], {"smooth": "corner"}],
+              ["C", "arch_in_top", [159, 431], [210, 474], [286, 474], {"smooth": "g2", "tangent": "h"}],
+              ["C", "arch_in_right", [354, 474], [404, 434], [404, 382], {"smooth": "g1", "tangent": "v"}],
+              ["C", "cross_mid", [404, 334], [308, 296], [230, 282], {"smooth": "g1"}],
+              ["C", "bowl_left", [120, 265], [40, 219], [40, 142], {"smooth": "g2", "tangent": "v"}],
+              ["Z", [40, 55], [119, -14]]
+            ]
+          },
+          {
+            "id": "counter",
+            "role": "counter",
+            "parent": "outer",
+            "winding": "cw",
+            "segments": [
+              ["M", "c_bot", [232, 54], {"smooth": "g2", "tangent": "h"}],
+              ["C", "c_left", [174, 54], [128, 94], [128, 144], {"smooth": "g2", "tangent": "v"}],
+              ["C", "c_top_mid", [128, 194], [183, 223], [260, 230], {"smooth": "g1"}],
+              ["C", "c_top_right", [335, 240], [381, 262], [404, 270], {"smooth": "corner"}],
+              ["C", "c_right_low", [404, 234], [404, 204], [404, 168], {"smooth": "g1", "tangent": "v"}],
+              ["Z", [404, 102], [328, 54]]
+            ]
+          }
+        ]
+      },
+      "samples": [
+        {
+          "id": "thin",
+          "at": "@thin",
+          "sha256": "45a999735909b91f",
+          "width": 556,
+          "anchors": {"bottom": [250, 0], "top": [276, 544]},
+          "contours": {
+            "counter": {
+              "Z": [[426, 87], [336, 24]],
+              "c_bot": [[222, 24]],
+              "c_left": [[144, 24], [82, 78], [82, 146]],
+              "c_right_low": [[426, 257], [426, 219], [426, 174]],
+              "c_top_mid": [[82, 211], [153, 249], [252, 258]],
+              "c_top_right": [[342, 269], [398, 293], [426, 302]]
+            },
+            "outer": {
+              "Z": [[44, 58], [120, -12]],
+              "arch_in_right": [[362, 510], [426, 460], [426, 396]],
+              "arch_in_top": [[118, 456], [180, 510], [274, 510]],
+              "arch_top": [[462, 482], [380, 544], [276, 544]],
+              "bowl_bot": [[216, -12]],
+              "bowl_crotch": [[338, -12], [388, 44], [426, 84]],
+              "bowl_left": [[125, 273], [44, 225], [44, 146]],
+              "cross_mid": [[426, 345], [323, 305], [238, 290]],
+              "foot_in": [[427, 54], [432, 41], [434, 18]],
+              "stem_low": [[477, 40], [462, 80], [462, 116]],
+              "stem_top": [[462, 404]],
+              "tail_bot": [[449, 0], [457, -10], [476, -10]],
+              "tail_tip_bot": [[494, -10], [504, -4], [516, -2]],
+              "tail_tip_top": [[516, 30]],
+              "term_in": [[104, 368]],
+              "term_out": [[155, 544], [85, 470], [68, 368]]
+            }
+          }
+        },
+        {
+          "id": "black",
+          "at": "@black",
+          "sha256": "015ac093d46e3cb5",
+          "width": 632,
+          "anchors": {"bottom": [264, 0], "top": [320, 546]},
+          "contours": {
+            "counter": {
+              "Z": [[366, 114], [330, 88]],
+              "c_bot": [[284, 88]],
+              "c_left": [[250, 88], [224, 109], [224, 136]],
+              "c_right_low": [[366, 198], [366, 176], [366, 150]],
+              "c_top_mid": [[224, 168], [253, 188], [294, 192]],
+              "c_top_right": [[331, 200], [354, 218], [366, 224]]
+            },
+            "outer": {
+              "Z": [[36, 53], [116, -14]],
+              "arch_in_right": [[344, 434], [366, 407], [366, 372]],
+              "arch_in_top": [[251, 404], [277, 434], [314, 434]],
+              "arch_top": [[560, 467], [453, 546], [316, 546]],
+              "bowl_bot": [[218, -14]],
+              "bowl_crotch": [[304, -14], [339, 38], [366, 76]],
+              "bowl_left": [[115, 259], [36, 214], [36, 138]],
+              "cross_mid": [[366, 326], [288, 289], [224, 276]],
+              "foot_in": [[368, 42], [377, 2], [380, 0]],
+              "stem_low": [[565, 34], [560, 64], [560, 92]],
+              "stem_top": [[560, 366]],
+              "tail_bot": [[414, 0], [434, 0], [478, 0]],
+              "tail_tip_bot": [[523, 0], [548, 0], [578, 0]],
+              "tail_tip_top": [[578, 12]],
+              "term_in": [[246, 356]],
+              "term_out": [[169, 546], [82, 466], [62, 356]]
+            }
+          }
+        },
+        {
+          "id": "thin_display",
+          "at": "@thin_display",
+          "sha256": "bb9df6a2a1a06afe",
+          "width": 532,
+          "anchors": {"bottom": [242, 0], "top": [266, 542]},
+          "contours": {
+            "counter": {
+              "Z": [[414, 84], [325, 20]],
+              "c_bot": [[212, 20]],
+              "c_left": [[132, 20], [70, 75], [70, 144]],
+              "c_right_low": [[414, 258], [414, 218], [414, 172]],
+              "c_top_mid": [[70, 211], [142, 251], [242, 260]],
+              "c_top_right": [[331, 271], [386, 295], [414, 304]]
+            },
+            "outer": {
+              "Z": [[36, 57], [111, -12]],
+              "arch_in_right": [[351, 514], [414, 462], [414, 396]],
+              "arch_in_top": [[106, 455], [169, 514], [264, 514]],
+              "arch_top": [[446, 480], [367, 542], [266, 542]],
+              "bowl_bot": [[206, -12]],
+              "bowl_crotch": [[327, -12], [377, 40], [414, 78]],
+              "bowl_left": [[117, 269], [36, 222], [36, 144]],
+              "cross_mid": [[414, 343], [312, 301], [228, 286]],
+              "foot_in": [[415, 50], [420, 38], [422, 16]],
+              "stem_low": [[461, 34], [446, 74], [446, 110]],
+              "stem_top": [[446, 402]],
+              "tail_bot": [[435, -1], [443, -10], [460, -10]],
+              "tail_tip_bot": [[477, -10], [487, -4], [498, -2]],
+              "tail_tip_top": [[498, 24]],
+              "term_in": [[92, 360]],
+              "term_out": [[147, 542], [76, 466], [60, 360]]
+            }
+          }
+        },
+        {
+          "id": "regular_display",
+          "at": "@regular_display",
+          "sha256": "a08c6cf6175b8caf",
+          "width": 558,
+          "anchors": {"bottom": [250, 0], "top": [282, 544]},
+          "contours": {
+            "counter": {
+              "Z": [[390, 96], [316, 46]],
+              "c_bot": [[222, 46]],
+              "c_left": [[166, 46], [122, 88], [122, 142]],
+              "c_right_low": [[390, 235], [390, 203], [390, 166]],
+              "c_top_mid": [[122, 193], [177, 223], [252, 230]],
+              "c_top_right": [[324, 240], [368, 264], [390, 272]]
+            },
+            "outer": {
+              "Z": [[32, 54], [110, -14]],
+              "arch_in_right": [[343, 482], [390, 438], [390, 382]],
+              "arch_in_top": [[151, 433], [202, 482], [278, 482]],
+              "arch_top": [[468, 478], [386, 544], [282, 544]],
+              "bowl_bot": [[210, -14]],
+              "bowl_crotch": [[314, -14], [358, 36], [390, 72]],
+              "bowl_left": [[111, 260], [32, 215], [32, 140]],
+              "cross_mid": [[390, 331], [296, 291], [220, 276]],
+              "foot_in": [[391, 46], [398, 34], [400, 14]],
+              "stem_low": [[481, 60], [468, 91], [468, 120]],
+              "stem_top": [[468, 394]],
+              "tail_bot": [[424, -3], [437, -12], [468, -12]],
+              "tail_tip_bot": [[490, -12], [502, -6], [516, -4]],
+              "tail_tip_top": [[516, 52]],
+              "term_in": [[140, 352]],
+              "term_out": [[152, 544], [76, 463], [58, 352]]
+            }
+          }
+        },
+        {
+          "id": "black_display",
+          "at": "@black_display",
+          "sha256": "4e6d3ae7529cbbb3",
+          "width": 604,
+          "anchors": {"bottom": [256, 0], "top": [306, 544]},
+          "contours": {
+            "counter": {
+              "Z": [[352, 107], [317, 78]],
+              "c_bot": [[272, 78]],
+              "c_left": [[241, 78], [216, 103], [216, 134]],
+              "c_right_low": [[352, 197], [352, 175], [352, 148]],
+              "c_top_mid": [[216, 166], [245, 186], [284, 190]],
+              "c_top_right": [[319, 198], [341, 217], [352, 224]]
+            },
+            "outer": {
+              "Z": [[28, 52], [106, -14]],
+              "arch_in_right": [[331, 442], [352, 411], [352, 372]],
+              "arch_in_top": [[243, 406], [267, 442], [302, 442]],
+              "arch_top": [[544, 465], [438, 544], [304, 544]],
+              "bowl_bot": [[206, -14]],
+              "bowl_crotch": [[291, -14], [326, 35], [352, 70]],
+              "bowl_left": [[106, 252], [28, 209], [28, 136]],
+              "cross_mid": [[352, 322], [276, 283], [214, 268]],
+              "foot_in": [[354, 38], [363, 1], [366, 0]],
+              "stem_low": [[548, 30], [544, 58], [544, 84]],
+              "stem_top": [[544, 364]],
+              "tail_bot": [[400, 0], [419, 0], [462, 0]],
+              "tail_tip_bot": [[506, 0], [531, 0], [560, 0]],
+              "tail_tip_top": [[560, 10]],
+              "term_in": [[238, 348]],
+              "term_out": [[159, 544], [74, 462], [54, 348]]
+            }
+          }
+        }
+      ],
+      "trajectories": [
+        {
+          "id": "tail_to_foot_hoi",
+          "axis": "wght",
+          "span": ["@regular", "@black"],
+          "frame": "chord",
+          "handle_policy": "follow_node",
+          "curve": {
+            "kind": "cubic_bezier",
+            "controls": {
+              "outer.bowl_crotch": [[0.18, 0], [0.5, 0]],
+              "outer.foot_in": [[0.16, 4], [0.48, 3]],
+              "outer.stem_low": [[0.16, 10], [0.48, 8]],
+              "outer.tail_bot": [[0.14, 0], [0.46, -4]],
+              "outer.tail_tip_bot": [[0.14, -4], [0.46, -2]],
+              "outer.tail_tip_top": [[0.14, 8], [0.46, 6]]
+            }
+          },
+          "timing": "linear"
+        },
+        {
+          "id": "counter_and_aperture_hoi",
+          "axis": "wght",
+          "span": ["@regular", "@black"],
+          "frame": "chord",
+          "handle_policy": "follow_node",
+          "curve": {
+            "kind": "cubic_bezier",
+            "controls": {
+              "counter.c_bot": [[0.14, -8], [0.44, -6]],
+              "counter.c_left": [[0.14, 0], [0.44, 0]],
+              "counter.c_right_low": [[0.16, -6], [0.46, -4]],
+              "counter.c_top_mid": [[0.14, -10], [0.44, -8]],
+              "counter.c_top_right": [[0.14, -10], [0.44, -8]],
+              "outer.arch_in_top": [[0.16, -8], [0.46, -6]],
+              "outer.cross_mid": [[0.18, 0], [0.48, 0]],
+              "outer.term_in": [[0.14, 0], [0.44, 0]]
+            }
+          },
+          "timing": "linear"
+        },
+        {
+          "id": "thin_to_regular_tension",
+          "axis": "wght",
+          "span": ["@thin", "@regular"],
+          "frame": "chord",
+          "handle_policy": "follow_node",
+          "curve": {
+            "kind": "cubic_bezier",
+            "controls": {
+              "counter.c_left": [[0.2, 0], [0.54, 0]],
+              "counter.c_top_right": [[0.2, -4], [0.54, -3]],
+              "outer.term_in": [[0.2, 0], [0.54, 0]]
+            }
+          },
+          "timing": "linear"
+        }
+      ],
+      "evidence": [
+        {
+          "sheet": "neogrotesk_refs",
+          "line": "regular_400",
+          "crop_px": [63, 91, 600, 670],
+          "origin_px": [15, 744],
+          "weight": 1,
+          "target_iou": 0.9
+        },
+        {
+          "sheet": "neogrotesk_refs_black",
+          "line": "black_900",
+          "crop_px": [187, 208, 660, 673],
+          "origin_px": [144, 864],
+          "weight": 1,
+          "target_iou": 0.9
+        }
+      ]
+    }
+  }
+}

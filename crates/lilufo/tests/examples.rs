@@ -23,6 +23,7 @@ fn all_spec_and_demo_examples_validate_cleanly_and_roundtrip() {
         root.join("examples/01-hoi-kinetic.lilufo.json"),
         root.join("examples/02-dormant-rescue.lilufo"),
         root.join("examples/03-enormous-revival.lilufo"),
+        root.join("examples/04-neogrotesk-a.lilufo"),
     ];
 
     let tmp = tempfile::tempdir().expect("tempdir");
