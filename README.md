@@ -1,9 +1,7 @@
 # lilufo
 
-**lilufo** is an open, editor-agnostic source format specification for OpenType variable fonts, long-term font catalog maintenance, and AI-assisted type engineering.
-It is inspired by the open-standard philosophy of [Unified Font Object (UFO)](https://unifiedfontobject.org/) and is designed from the ground up for variable fields, Higher-Order Interpolation (HOI), Git collaboration, and reproducible compilation via [`fontc`](https://github.com/googlefonts/fontc).
-
-> **Naming status:** `.lilufo` is the working package extension while the final acronym expansion or `*UFO` family name (see [`DECISIONS.md`](DECISIONS.md#open-decision-final-name-and-acronym)) is finalized ahead of tagging `v0.1`.
+**lilufo** (*Language-Model & Interpolation-Optimized Little Unified Font Object*) is an open, editor-agnostic source format specification for OpenType variable fonts, long-term font catalog maintenance, and AI-assisted type engineering.
+It is plain deterministic JSON (zero AI runtime required to edit, validate, or compile), inspired by the open-standard philosophy of [Unified Font Object (UFO)](https://unifiedfontobject.org/) and designed from the ground up for variable fields, Higher-Order Interpolation (HOI), Git collaboration, and reproducible compilation via [`fontc`](https://github.com/googlefonts/fontc).
 
 ## Why a new source format?
 

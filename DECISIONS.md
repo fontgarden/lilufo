@@ -67,19 +67,9 @@ To support 15+ year maintenance of unmaintained production fonts (such as the do
 - Binary assets (reference scans, `.ntf` neural weights) are referenced via content-addressed pointer objects (`{sha256, size, media_type, uri}`), and ephemeral caches stay in gitignored `.cache/`.
 - Workflow `status` (`draft | needs_review | needs_revision | approved | locked`) is distinct from visual `mark_color`; automated agents may never overwrite `approved` or `locked` geometry directly and instead stage `base_sha256`-guarded `proposals` or apply flat `response_schema`-validated semantic `ops`.
 
----
+## D9. Working name and expansion (Accepted 2026-12-19)
 
-## Open Decision: Final Name and Acronym
+The format name is **`lilufo`** (`.lilufo` directory package, `.lilufo.json` single-file quickstart, `.lilufo.jsonl` / `.lilufoz` streaming bundle), standing for **Language-Model & Interpolation-Optimized Little Unified Font Object**.
 
-We want a name that preserves the clear **UFO** (*Unified Font Object*) lineage without a forced or bureaucratic 6-word backronym.
-Candidates currently under consideration before tagging `v0.1`:
-
-### Option group A: Keep `.lilufo` with a clean, non-bureaucratic meaning
-1. **`lilufo` — Little Unified Font Object** *(no forced backronym: honest Unix-style name reflecting that 54,000 UFO files collapse into ~15 compact shards).*
-2. **`LIL-UFO` — Local-ID & Location Unified Font Object** *(names the exact two primitives added beyond UFO 3: persistent Local IDs below the glyph + post-master variation Locations).*
-3. **`LIL-UFO` — Libre Interpolation & Layout Unified Font Object** *(clean single noun phrase aligned with OFL and OpenType).*
-
-### Option group B: 4-letter single-word prefix + `UFO` (zero backronym strain, matches `NUFO`)
-1. **`VUFO` (`.vufo`) — Variable Unified Font Object** *(4 letters, zero OS/typography file-extension collisions, pairs naturally with `UFO` and `NUFO` = Neural Unified Font Object, immediately self-explanatory to Google Fonts and OpenType engineers).*
-2. **`UFON` (`.ufon`) — Unified Font Object Notation** *(4 letters, direct parallel to `JSON` = JavaScript Object Notation, zero collisions).*
-3. **`OUFO` (`.oufo`) — OpenType Unified Font Object** *(4 letters, emphasizes 1:1 OpenType 1.9+ / `fontir` alignment).*
+- **Plain deterministic core:** No language model or AI runtime is ever required to open, edit, validate, or compile a `.lilufo` font.
+- **Model-paradigm durability:** Although the text serialization is explicitly optimized for today's causal language models and coding harnesses (causal prefix contours, zero-duplication `"Z"`, progressive layout, unique line anchors), the underlying logical invariants (Canonical Contour Normal Form, stable cross-sample node correspondence, 1:1 Apache Parquet / Arrow columnar tensors, SPDX license lineage, RLVR verifiers, and representation-independent `construction` / `neural` slots) are model-agnostic and remain directly usable if future non-LLM AI architectures replace autoregressive transformers.
