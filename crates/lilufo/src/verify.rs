@@ -27,6 +27,8 @@ pub struct VerifyOptions {
     pub allow_added_codepoints: BTreeSet<u32>,
     /// Maximum tolerated advance-width / shaping-position drift in font units (default `0`).
     pub tolerance: i32,
+    /// Optional independent tolerance for glyph bounding-box edges (defaults to `tolerance`).
+    pub bbox_tolerance: Option<i32>,
 }
 
 /// One failure reported during binary baseline verification.
@@ -102,32 +104,43 @@ pub fn capture_production_baseline(
             &glyph_names,
             text,
             coords,
+            None,
+            None,
+            None,
             features,
-        );
+        )?;
         shaping.push(ShapingAssertion {
             id: id.clone(),
             text: text.clone(),
             at: coords.clone(),
+            script: None,
+            direction: None,
+            language: None,
             features: features.clone(),
             expected,
         });
     }
 
+    let upm = font.head().ok().map(|h| h.units_per_em());
     let names = read_locked_names(&font);
     let os2_flags = read_os2_flags(&font);
     let fvar_axes = read_fvar_axes(&font);
+    let gdef_classes = read_gdef_classes(&font, &glyph_names, glyph_count);
+    let stat_digest = read_stat_digest(&font);
     let glyph_bboxes = read_glyph_bboxes(&font, &glyph_names, glyph_count);
 
     Ok(ProductionBaseline {
         served_ttf_sha256: sha256_bytes_hex(ttf_bytes),
         captured_date: captured_date.to_owned(),
+        upm,
         style: None,
         vertical_metrics: vm,
         style_vertical_metrics: BTreeMap::new(),
         names,
         os2_flags,
         fvar_axes,
-        stat_digest: None,
+        gdef_classes,
+        stat_digest,
         cmap,
         advances,
         glyph_bboxes,
@@ -148,6 +161,19 @@ pub fn verify_binary_against_baseline(
         vertical_metrics_ok: true,
         ..Default::default()
     };
+
+    // 0. Locked `head.unitsPerEm` (prevents silent em-scale reflow bugs when unscaled units match).
+    if let Some(exp_upm) = baseline.upm {
+        match font.head().ok().map(|h| h.units_per_em()) {
+            Some(act_upm) if act_upm == exp_upm => {}
+            other => report.mismatches.push(BaselineMismatch {
+                category: "upm",
+                subject: "head.unitsPerEm".to_owned(),
+                expected: exp_upm.to_string(),
+                actual: other.map_or_else(|| "<missing>".to_owned(), |v| v.to_string()),
+            }),
+        }
+    }
 
     // 1. Locked vertical reflow metrics (`OS/2` + `hhea`).
     let actual_vm = read_vertical_metrics(&font)?;
@@ -307,8 +333,11 @@ pub fn verify_binary_against_baseline(
             &glyph_names,
             &assertion.text,
             &assertion.at,
+            assertion.script.as_deref(),
+            assertion.direction.as_deref(),
+            assertion.language.as_deref(),
             &assertion.features,
-        );
+        )?;
         if actual.len() != assertion.expected.len() {
             report.mismatches.push(BaselineMismatch {
                 category: "shaping_length",
@@ -319,7 +348,9 @@ pub fn verify_binary_against_baseline(
             continue;
         }
         for (idx, (exp_g, act_g)) in assertion.expected.iter().zip(&actual).enumerate() {
+            let cluster_mismatch = exp_g.cluster.is_some_and(|ec| act_g.cluster != Some(ec));
             if exp_g.glyph != act_g.glyph
+                || cluster_mismatch
                 || (exp_g.x_advance - act_g.x_advance).abs() > opts.tolerance
                 || (exp_g.y_advance - act_g.y_advance).abs() > opts.tolerance
                 || (exp_g.x_offset - act_g.x_offset).abs() > opts.tolerance
@@ -329,20 +360,22 @@ pub fn verify_binary_against_baseline(
                     category: "shaping_drift",
                     subject: format!("{}[{idx}]", assertion.id),
                     expected: format!(
-                        "{}(adv={},{},off={},{})",
+                        "{}(adv={},{},off={},{},cl={:?})",
                         exp_g.glyph,
                         exp_g.x_advance,
                         exp_g.y_advance,
                         exp_g.x_offset,
-                        exp_g.y_offset
+                        exp_g.y_offset,
+                        exp_g.cluster
                     ),
                     actual: format!(
-                        "{}(adv={},{},off={},{})",
+                        "{}(adv={},{},off={},{},cl={:?})",
                         act_g.glyph,
                         act_g.x_advance,
                         act_g.y_advance,
                         act_g.x_offset,
-                        act_g.y_offset
+                        act_g.y_offset,
+                        act_g.cluster
                     ),
                 });
             }
@@ -394,27 +427,46 @@ pub fn verify_binary_against_baseline(
         }
     }
 
-    // 7. Locked `fvar` axis ranges.
+    // 7. Locked `fvar` axis inventory (exact order, count, ranges, and hidden flags).
     if !baseline.fvar_axes.is_empty() {
         let actual_axes = read_fvar_axes(&font);
-        for exp_ax in &baseline.fvar_axes {
-            match actual_axes.iter().find(|a| a.tag == exp_ax.tag) {
+        if actual_axes.len() != baseline.fvar_axes.len() {
+            report.mismatches.push(BaselineMismatch {
+                category: "fvar_axis_count",
+                subject: "fvar".to_owned(),
+                expected: format!("{} axes", baseline.fvar_axes.len()),
+                actual: format!("{} axes", actual_axes.len()),
+            });
+        }
+        for (idx, exp_ax) in baseline.fvar_axes.iter().enumerate() {
+            match actual_axes.get(idx) {
                 None => report.mismatches.push(BaselineMismatch {
                     category: "fvar_axis",
                     subject: exp_ax.tag.clone(),
-                    expected: format!("{}/{}/{}", exp_ax.min, exp_ax.default, exp_ax.max),
+                    expected: format!(
+                        "{}/{}/{} flags={}",
+                        exp_ax.min, exp_ax.default, exp_ax.max, exp_ax.flags
+                    ),
                     actual: "<missing>".to_owned(),
                 }),
                 Some(act_ax)
-                    if (act_ax.min - exp_ax.min).abs() > 1e-3
+                    if act_ax.tag != exp_ax.tag
+                        || act_ax.flags != exp_ax.flags
+                        || (act_ax.min - exp_ax.min).abs() > 1e-3
                         || (act_ax.default - exp_ax.default).abs() > 1e-3
                         || (act_ax.max - exp_ax.max).abs() > 1e-3 =>
                 {
                     report.mismatches.push(BaselineMismatch {
                         category: "fvar_axis",
-                        subject: exp_ax.tag.clone(),
-                        expected: format!("{}/{}/{}", exp_ax.min, exp_ax.default, exp_ax.max),
-                        actual: format!("{}/{}/{}", act_ax.min, act_ax.default, act_ax.max),
+                        subject: format!("fvar[{idx}]:{}", exp_ax.tag),
+                        expected: format!(
+                            "{} {}/{}/{} flags={}",
+                            exp_ax.tag, exp_ax.min, exp_ax.default, exp_ax.max, exp_ax.flags
+                        ),
+                        actual: format!(
+                            "{} {}/{}/{} flags={}",
+                            act_ax.tag, act_ax.min, act_ax.default, act_ax.max, act_ax.flags
+                        ),
                     });
                 }
                 Some(_) => {}
@@ -422,7 +474,53 @@ pub fn verify_binary_against_baseline(
         }
     }
 
-    // 8. Untouched-glyph bounding box lock at default location.
+    // 7b. Locked semantic `GDEF` glyph class map.
+    if !baseline.gdef_classes.is_empty() {
+        let actual_gdef = read_gdef_classes(&font, &glyph_names, glyph_count);
+        for (gname, &exp_cls) in &baseline.gdef_classes {
+            if actual_gdef.get(gname).copied() != Some(exp_cls) {
+                report.mismatches.push(BaselineMismatch {
+                    category: "gdef_class",
+                    subject: gname.clone(),
+                    expected: exp_cls.to_string(),
+                    actual: actual_gdef
+                        .get(gname)
+                        .map_or_else(|| "<none>".to_owned(), ToString::to_string),
+                });
+            }
+        }
+        for (gname, &act_cls) in &actual_gdef {
+            if !baseline.gdef_classes.contains_key(gname) {
+                let is_allowed_new = actual_cmap
+                    .iter()
+                    .any(|(cp, gn)| gn == gname && opts.allow_added_codepoints.contains(cp));
+                if !is_allowed_new {
+                    report.mismatches.push(BaselineMismatch {
+                        category: "gdef_class",
+                        subject: gname.clone(),
+                        expected: "<none>".to_owned(),
+                        actual: act_cls.to_string(),
+                    });
+                }
+            }
+        }
+    }
+
+    // 7c. Locked `STAT` semantic digest when recorded.
+    if let Some(exp_stat) = &baseline.stat_digest {
+        match read_stat_digest(&font) {
+            Some(act_stat) if &act_stat == exp_stat => {}
+            other => report.mismatches.push(BaselineMismatch {
+                category: "stat_digest",
+                subject: "STAT".to_owned(),
+                expected: exp_stat.clone(),
+                actual: other.unwrap_or_else(|| "<missing>".to_owned()),
+            }),
+        }
+    }
+
+    // 8. Untouched-glyph bounding box lock at default location (with independent bbox tolerance).
+    let bb_tol = opts.bbox_tolerance.unwrap_or(opts.tolerance);
     if !baseline.glyph_bboxes.is_empty() {
         let actual_bboxes = read_glyph_bboxes(&font, &glyph_names, glyph_count);
         for (gname, exp_bb) in &baseline.glyph_bboxes {
@@ -433,7 +531,7 @@ pub fn verify_binary_against_baseline(
                     expected: format!("{exp_bb:?}"),
                     actual: "<missing>".to_owned(),
                 }),
-                Some(act_bb) if (0..4).any(|i| (act_bb[i] - exp_bb[i]).abs() > opts.tolerance) => {
+                Some(act_bb) if (0..4).any(|i| (act_bb[i] - exp_bb[i]).abs() > bb_tol) => {
                     report.mismatches.push(BaselineMismatch {
                         category: "glyph_bbox",
                         subject: gname.clone(),
@@ -452,7 +550,7 @@ pub fn verify_binary_against_baseline(
 
 fn read_locked_names(font: &FontRef<'_>) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
-    for id in [1u16, 2, 4, 6, 16, 17] {
+    for id in [1u16, 2, 4, 6, 7, 13, 14, 16, 17] {
         let strings = font.localized_strings(StringId::new(id));
         if let Some(s) = strings
             .english_or_first()
@@ -475,15 +573,110 @@ fn read_os2_flags(font: &FontRef<'_>) -> Option<Os2FlagsBaseline> {
 }
 
 fn read_fvar_axes(font: &FontRef<'_>) -> Vec<FvarAxisBaseline> {
+    let raw_flags: Vec<u16> = font
+        .fvar()
+        .ok()
+        .and_then(|fvar| fvar.axes().ok())
+        .map(|axes| axes.iter().map(|a| a.flags()).collect())
+        .unwrap_or_default();
     font.axes()
         .iter()
-        .map(|ax| FvarAxisBaseline {
+        .enumerate()
+        .map(|(idx, ax)| FvarAxisBaseline {
             tag: ax.tag().to_string(),
             min: f64::from(ax.min_value()),
             default: f64::from(ax.default_value()),
             max: f64::from(ax.max_value()),
+            flags: raw_flags
+                .get(idx)
+                .copied()
+                .unwrap_or_else(|| if ax.is_hidden() { 1 } else { 0 }),
         })
         .collect()
+}
+
+fn read_gdef_classes(
+    font: &FontRef<'_>,
+    glyph_names: &skrifa::GlyphNames<'_>,
+    glyph_count: u32,
+) -> BTreeMap<String, u16> {
+    let mut out = BTreeMap::new();
+    let Ok(gdef) = font.gdef() else {
+        return out;
+    };
+    let Some(Ok(class_def)) = gdef.glyph_class_def() else {
+        return out;
+    };
+    for gid_u32 in 0..glyph_count {
+        let gid = GlyphId::new(gid_u32);
+        let cls = class_def.get(gid.to_u32() as u16);
+        if cls != 0 {
+            out.insert(glyph_name(glyph_names, gid), cls as u16);
+        }
+    }
+    out
+}
+
+fn read_stat_digest(font: &FontRef<'_>) -> Option<String> {
+    use skrifa::raw::tables::stat::AxisValue;
+    let stat = font.stat().ok()?;
+    let mut canonical = String::new();
+    if let Ok(axes) = stat.design_axes() {
+        for ax in axes {
+            canonical.push_str(&format!(
+                "axis:{}:{}:{};",
+                ax.axis_tag(),
+                ax.axis_ordering(),
+                ax.axis_name_id().to_u16()
+            ));
+        }
+    }
+    if let Some(Ok(vals)) = stat.offset_to_axis_values() {
+        for av in vals.axis_values().iter().flatten() {
+            match av {
+                AxisValue::Format1(v) => canonical.push_str(&format!(
+                    "f1:{}:{}:{}:{};",
+                    v.axis_index(),
+                    v.flags().bits(),
+                    v.value_name_id().to_u16(),
+                    v.value().to_bits()
+                )),
+                AxisValue::Format2(v) => canonical.push_str(&format!(
+                    "f2:{}:{}:{}:{}:{}:{};",
+                    v.axis_index(),
+                    v.flags().bits(),
+                    v.value_name_id().to_u16(),
+                    v.nominal_value().to_bits(),
+                    v.range_min_value().to_bits(),
+                    v.range_max_value().to_bits()
+                )),
+                AxisValue::Format3(v) => canonical.push_str(&format!(
+                    "f3:{}:{}:{}:{}:{};",
+                    v.axis_index(),
+                    v.flags().bits(),
+                    v.value_name_id().to_u16(),
+                    v.value().to_bits(),
+                    v.linked_value().to_bits()
+                )),
+                AxisValue::Format4(v) => {
+                    canonical.push_str(&format!(
+                        "f4:{}:{}:",
+                        v.flags().bits(),
+                        v.value_name_id().to_u16()
+                    ));
+                    for rec in v.axis_values() {
+                        canonical.push_str(&format!(
+                            "({},{})",
+                            rec.axis_index(),
+                            rec.value().to_bits()
+                        ));
+                    }
+                    canonical.push(';');
+                }
+            }
+        }
+    }
+    Some(sha256_bytes_hex(canonical.as_bytes()))
 }
 
 fn read_glyph_bboxes(
@@ -531,6 +724,7 @@ fn read_vertical_metrics(font: &FontRef<'_>) -> Result<VerticalMetrics, String> 
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn shape_with_harfrust(
     font: &FontRef<'_>,
     hb_font: &harfrust::FontRef<'_>,
@@ -538,8 +732,11 @@ fn shape_with_harfrust(
     glyph_names: &skrifa::GlyphNames<'_>,
     text: &str,
     coords: &CoordMap,
+    script: Option<&str>,
+    direction: Option<&str>,
+    language: Option<&str>,
     features: &[String],
-) -> Vec<ShapedGlyphExpectation> {
+) -> Result<Vec<ShapedGlyphExpectation>, String> {
     let settings = to_variation_settings(coords);
     let loc = font.axes().location(&settings);
     let norm_coords: Vec<harfrust::NormalizedCoord> = loc
@@ -555,15 +752,39 @@ fn shape_with_harfrust(
 
     let mut buffer = UnicodeBuffer::new();
     buffer.push_str(text);
+    if let Some(dir) = direction {
+        let parsed = match dir.to_ascii_lowercase().as_str() {
+            "ltr" => harfrust::Direction::LeftToRight,
+            "rtl" => harfrust::Direction::RightToLeft,
+            "ttb" => harfrust::Direction::TopToBottom,
+            "btt" => harfrust::Direction::BottomToTop,
+            other => return Err(format!("invalid shaping direction {other:?}")),
+        };
+        buffer.set_direction(parsed);
+    }
+    if let Some(sc) = script {
+        let parsed = sc
+            .parse::<harfrust::Script>()
+            .map_err(|_| format!("invalid shaping script {sc:?}"))?;
+        buffer.set_script(parsed);
+    }
+    if let Some(lang) = language {
+        let parsed = lang
+            .parse::<harfrust::Language>()
+            .map_err(|_| format!("invalid shaping language {lang:?}"))?;
+        buffer.set_language(parsed);
+    }
     buffer.guess_segment_properties();
 
-    let overrides: Vec<harfrust::Feature> = features
-        .iter()
-        .filter_map(|feat| parse_feature_spec(feat))
-        .collect();
+    let mut overrides: Vec<harfrust::Feature> = Vec::with_capacity(features.len());
+    for feat in features {
+        let parsed = parse_feature_spec(feat)
+            .ok_or_else(|| format!("invalid OpenType feature specification {feat:?}"))?;
+        overrides.push(parsed);
+    }
 
     let shaped = shaper.shape(buffer, &overrides);
-    shaped
+    Ok(shaped
         .glyph_infos()
         .iter()
         .zip(shaped.glyph_positions())
@@ -573,8 +794,9 @@ fn shape_with_harfrust(
             y_advance: pos.y_advance,
             x_offset: pos.x_offset,
             y_offset: pos.y_offset,
+            cluster: Some(info.cluster),
         })
-        .collect()
+        .collect())
 }
 
 fn parse_feature_spec(spec: &str) -> Option<harfrust::Feature> {

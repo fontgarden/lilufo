@@ -1,7 +1,7 @@
 # lilufo
 
-**lilufo** (*Language-Model & Interpolation-Optimized Little Unified Font Object*) is an open, editor-agnostic source format specification, reference Rust crate, and CLI for OpenType variable fonts, long-term font catalog maintenance, and AI-assisted type engineering.
-It is plain deterministic JSON (zero AI runtime required to edit, validate, or compile), inspired by the open-standard philosophy of [Unified Font Object (UFO)](https://unifiedfontobject.org/) and designed from the ground up for variable fields, Higher-Order Interpolation (HOI), specimen-grounded revival, Git collaboration, and reproducible compilation via [`fontc`](https://github.com/googlefonts/fontc).
+**`lilufo`** is an open, experimental font source format specification, reference Rust crate, and CLI for nonlinear variation (Higher-Order Interpolation) and reproducible catalog maintenance.
+It is a standalone, editor-agnostic format separate from UFO 3 (full/historical name: *Language-Model & Interpolation-Optimized Little Unified Font Object*), serialized as plain deterministic UTF-8 JSON with zero AI runtime required to author, validate, or compile—designed from the ground up for post-master variable fields, multi-axis HOI, specimen-grounded revival, Git collaboration, and reproducible compilation via [`fontc`](https://github.com/googlefonts/fontc).
 
 ## Why a new source format?
 
@@ -102,8 +102,8 @@ python3 tools/import_designspace.py path/to/Family.designspace -o path/to/Family
 - [`crates/lilufo-cli/`](crates/lilufo-cli): `lilufo` command-line tool (`check`, `fmt`, `split`, `pack`, `eval`, `apply`, `export-designspace`, `compile`, `verify`, `capture-baseline`, `schema`).
 - [`examples/`](examples): Validated demonstration fonts for HOI, dormant Google Fonts catalog maintenance, and specimen-to-OpenType revival.
 - [`research/ARCHITECTURE.md`](research/ARCHITECTURE.md): Deep architectural research, format audits, Google Fonts migration gates, Gemini/Antigravity mechanics, and pre-implementation findings.
-- [`DECISIONS.md`](DECISIONS.md): Architectural decision log (D1–D11).
+- [`DECISIONS.md`](DECISIONS.md): Architectural decision log (D1–D12).
 
 ## License
 
-Code and examples in this repository are licensed under [Apache-2.0](LICENSE) (specification text dual-licensable under CC BY 4.0 / OWFa 1.0 for unrestricted industry implementation).
+Code and examples in this repository are licensed under [Apache-2.0](LICENSE); specification text is licensed under CC BY 4.0 / OWFa 1.0 for unrestricted industry implementation.

@@ -43,6 +43,12 @@ pub enum EditOp {
     },
     /// Create or update an anchor coordinate.
     SetAnchor { name: String, x: f64, y: f64 },
+    /// Create or update a decomposed `VARC` component by `component.id`.
+    SetComponent {
+        component: super::glyph::VarcComponent,
+    },
+    /// Create or update a glyph HOI trajectory by `trajectory.id`.
+    SetTrajectory { trajectory: super::hoi::Trajectory },
     /// Snap cubic handles of a contour to satisfy declared `"tangent": "h" | "v"` constraints.
     EnforceConstraints { contour: String },
 }

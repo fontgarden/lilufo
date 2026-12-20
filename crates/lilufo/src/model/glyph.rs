@@ -218,7 +218,11 @@ impl JsonSchema for Segment {
             },
             "additionalProperties": false
         });
-        let node_id = json!({"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"});
+        let node_id = json!({
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+            "not": {"enum": ["Z", "ZC", "ZQ"]}
+        });
         schemars::json_schema!({
             "description": "Causal zero-duplication contour segment tuple: M, L, Q, C, H, Z, ZC, ZQ, or Q_RING.",
             "oneOf": [
@@ -238,7 +242,7 @@ impl JsonSchema for Segment {
                 },
                 {
                     "type": "array",
-                    "prefixItems": [{"const": "Q"}, node_id, pt],
+                    "prefixItems": [{"const": "Q"}, node_id, pt, pt],
                     "minItems": 4,
                     "items": {"oneOf": [pt, attrs]}
                 },

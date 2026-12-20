@@ -256,6 +256,8 @@ mod tests {
                     spdx: "OFL-1.1".into(),
                     reserved_names: vec![],
                     copyright: None,
+                    text: None,
+                    url: None,
                 },
                 lineage: None,
                 names: None,
@@ -387,7 +389,7 @@ mod tests {
         let p0 = [100.0, 0.0];
         let p1 = [0.0, 100.0];
         let center = [0.0, 0.0];
-        let (c1, c2, _sweep) = circular_arc_to_cubic(p0, p1, center, false);
+        let (c1, c2, _sweep) = circular_arc_to_cubic(p0, p1, center, false, None);
 
         // Verify avar2 monomial deltas reproduce Bernstein evaluation identically at t=0.5.
         let mono = avar2_monomial_deltas(p0, c1, c2, p1);
@@ -883,9 +885,9 @@ mod tests {
                 .get("opsz")
                 .is_some_and(|&v| (v - 72.0).abs() < 1e-3)
                 && s.location
-                    .get("H0A1")
+                    .get("H001")
                     .is_some_and(|&v| (v - 100.0).abs() < 1e-3)),
-            "expected cross-axis (opsz=72, H0A1=100) master in sources: {:?}",
+            "expected cross-axis (opsz=72, H001=100) master in sources: {:?}",
             report.sources
         );
         // Verify on the opsz=72 cross-axis poly1 master, outer.right stays at Display base y=264
@@ -898,9 +900,9 @@ mod tests {
                     .get("opsz")
                     .is_some_and(|&v| (v - 72.0).abs() < 1e-3)
                     && s.location
-                        .get("H0A1")
+                        .get("H001")
                         .is_some_and(|&v| (v - 100.0).abs() < 1e-3)
-                    && s.location.get("H0A2").is_some_and(|&v| v.abs() < 1e-3)
+                    && s.location.get("H002").is_some_and(|&v| v.abs() < 1e-3)
             })
             .expect("find disp poly1");
         let disp_glif =
@@ -1152,7 +1154,7 @@ mod tests {
             "RTL/TTB kerning must not pollute LTR kerning.plist:\n{kern_plist}"
         );
         let fea = std::fs::read_to_string(ufo.join("features.fea")).expect("features.fea");
-        assert!(fea.contains("lookupflag RightToLeft IgnoreMarks;"));
+        assert!(fea.contains("script arab;") && fea.contains("lookupflag IgnoreMarks;"));
         assert!(fea.contains("pos o o <-36 0 -36 0>;"));
         assert!(fea.contains("feature vkrn"));
         assert!(fea.contains("pos o o <0 0 0 -24>;"));
@@ -1222,5 +1224,262 @@ mod tests {
             std::fs::read_to_string(ds_dir.join(&rep.sources[0].filename).join("lib.plist"))
                 .expect("lib.plist");
         assert!(lib_plist.contains("public.openTypeCategories"));
+    }
+
+    #[test]
+    fn independent_review_regression_suite_c1_through_m2() {
+        // C3: Diagonal full-master reproduction `(0,0)=500, (0.5,0.5)=500, (1,1)=900` -> `500.0` at `(0.5,0.5)`.
+        let mut doc = sample_doc();
+        {
+            let g = doc.glyphs.get_mut("o").unwrap();
+            g.origin.width = 500.0;
+            g.samples = vec![
+                Sample {
+                    id: "half".into(),
+                    at: LocationSpec::Coords(BTreeMap::from([
+                        ("wght".into(), 550.0),
+                        ("opsz".into(), 43.0),
+                    ])),
+                    sha256: None,
+                    interpolation: model::SampleInterpolation::LinearPeak,
+                    support: BTreeMap::new(),
+                    width: Some(500.0),
+                    v_advance: None,
+                    anchors: BTreeMap::new(),
+                    components: BTreeMap::new(),
+                    contours: BTreeMap::new(),
+                    deltas: None,
+                    extensions: BTreeMap::new(),
+                },
+                Sample {
+                    id: "full".into(),
+                    at: LocationSpec::Coords(BTreeMap::from([
+                        ("wght".into(), 700.0),
+                        ("opsz".into(), 72.0),
+                    ])),
+                    sha256: None,
+                    interpolation: model::SampleInterpolation::LinearPeak,
+                    support: BTreeMap::new(),
+                    width: Some(900.0),
+                    v_advance: None,
+                    anchors: BTreeMap::new(),
+                    components: BTreeMap::new(),
+                    contours: BTreeMap::new(),
+                    deltas: None,
+                    extensions: BTreeMap::new(),
+                },
+            ];
+            g.trajectories.clear();
+        }
+        let diag = evaluate_glyph(
+            &doc,
+            None,
+            "o",
+            &BTreeMap::from([("wght".into(), 550.0), ("opsz".into(), 43.0)]),
+        )
+        .expect("eval diagonal");
+        assert!(
+            (diag.width - 500.0).abs() < 1e-6,
+            "C3 failed: expected 500.0 at diagonal midpoint, got {}",
+            diag.width
+        );
+
+        // H1: Single-pass avar2 coupling with matching variant must NOT apply twice (`560`, not `620`).
+        {
+            let axes = doc.axes.as_mut().unwrap();
+            axes.avar2 = vec![model::Avar2Rule {
+                when: BTreeMap::from([("opsz".into(), [14.0, 72.0, 72.0])]),
+                set: BTreeMap::from([("wght".into(), 60.0)]),
+            }];
+            let g = doc.glyphs.get_mut("o").unwrap();
+            g.samples = vec![Sample {
+                id: "heavy".into(),
+                at: LocationSpec::Coords(BTreeMap::from([("wght".into(), 700.0)])),
+                sha256: None,
+                interpolation: model::SampleInterpolation::LinearPeak,
+                support: BTreeMap::new(),
+                width: Some(800.0),
+                v_advance: None,
+                anchors: BTreeMap::new(),
+                components: BTreeMap::new(),
+                contours: BTreeMap::new(),
+                deltas: None,
+                extensions: BTreeMap::new(),
+            }];
+            g.variants = vec![model::Variant {
+                id: "equal".into(),
+                when: BTreeMap::from([("opsz".into(), [43.0, 72.0])]),
+                origin: g.origin.clone(),
+                samples: g.samples.clone(),
+                trajectories: vec![],
+            }];
+        }
+        let coupled = evaluate_glyph(&doc, None, "o", &BTreeMap::from([("opsz".into(), 72.0)]))
+            .expect("eval coupled");
+        assert!(
+            (coupled.width - 560.0).abs() < 1e-6,
+            "H1 failed: expected 560.0 (single-pass avar2), got {}",
+            coupled.width
+        );
+
+        // H6: Node ID `"Z"` is rejected by BOTH validator and evaluator.
+        let mut z_doc = sample_doc();
+        z_doc.glyphs.get_mut("o").unwrap().origin.contours[0].segments = vec![
+            Segment::Move {
+                id: "Z".into(),
+                to: [11.0, 22.0],
+                attrs: None,
+            },
+            Segment::Line {
+                id: "p".into(),
+                to: [110.0, 120.0],
+                attrs: None,
+            },
+            Segment::CloseCubic {
+                c1: [70.0, 80.0],
+                c2: [90.0, 100.0],
+            },
+        ];
+        z_doc.glyphs.get_mut("o").unwrap().samples.clear();
+        z_doc.glyphs.get_mut("o").unwrap().trajectories.clear();
+        let z_report = validate(&z_doc);
+        assert!(
+            z_report
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "reserved_node_id"),
+            "H6 failed: expected reserved_node_id diagnostic"
+        );
+        assert!(evaluate_glyph(&z_doc, None, "o", &BTreeMap::new()).is_err());
+
+        // C1: Explicit zero kerning exception survives `evaluate_kerning`.
+        let kern_tbl = model::KerningTable {
+            direction: model::KerningDirection::Ltr,
+            groups_first: BTreeMap::from([("A".into(), vec!["A".into(), "Aacute".into()])]),
+            groups_second: BTreeMap::from([("V".into(), vec!["V".into()])]),
+            pairs: vec![
+                model::KerningPair(
+                    "@A".into(),
+                    "@V".into(),
+                    BTreeMap::from([("@regular".into(), -50.0), ("@bold".into(), 0.0)]),
+                ),
+                model::KerningPair(
+                    "Aacute".into(),
+                    "V".into(),
+                    BTreeMap::from([("@regular".into(), 0.0), ("@bold".into(), -20.0)]),
+                ),
+            ],
+        };
+        let eval_reg =
+            evaluate::evaluate_kerning(doc.axes.as_ref(), &kern_tbl, &BTreeMap::new()).unwrap();
+        assert_eq!(
+            eval_reg.get(&("Aacute".into(), "V".into())).copied(),
+            Some(0.0),
+            "C1 failed: explicit zero glyph exception must be retained"
+        );
+        let eval_bold = evaluate::evaluate_kerning(
+            doc.axes.as_ref(),
+            &kern_tbl,
+            &BTreeMap::from([("wght".into(), 700.0)]),
+        )
+        .unwrap();
+        assert!(
+            !eval_bold.contains_key(&("@A".into(), "@V".into())),
+            "C1 failed: class pair with 0 at bold should evaluate to 0"
+        );
+
+        // H8: Atomic `apply_ops` leaves doc untouched if op #2 fails; stale shards removed on overwrite;
+        // M2: Opaque extensions preserve exact floats (`0.12345678`) through canonical formatting!
+        let mut atomic_doc = sample_doc();
+        stamp_hashes(&mut atomic_doc).unwrap();
+        let base_hash = atomic_doc.glyphs["o"].origin.sha256.clone().unwrap();
+        let orig_width = atomic_doc.glyphs["o"].origin.width;
+        atomic_doc.glyphs.get_mut("o").unwrap().status = GlyphStatus::Draft;
+        let bad_batch = model::EditBatch {
+            style: None,
+            glyph: "o".into(),
+            target: "origin".into(),
+            base_sha256: base_hash,
+            ops: vec![
+                model::EditOp::SetMetrics {
+                    lsb_delta: 0.0,
+                    rsb_delta: 0.0,
+                    width: Some(999.0),
+                },
+                model::EditOp::MoveNode {
+                    contour: "nonexistent".into(),
+                    node: "x".into(),
+                    dx: 10.0,
+                    dy: 0.0,
+                    carry_handles: true,
+                },
+            ],
+        };
+        assert!(apply_ops(&mut atomic_doc, &bad_batch, &ApplyOptions::default()).is_err());
+        assert_eq!(
+            atomic_doc.glyphs["o"].origin.width, orig_width,
+            "H8 failed: failed EditBatch must not partially mutate glyph"
+        );
+
+        atomic_doc.font.extensions.insert(
+            "org.example.exact".into(),
+            serde_json::json!({"prec": 0.12345678}),
+        );
+        let canon = to_canonical_json(&atomic_doc).unwrap();
+        assert!(
+            canon.contains("0.12345678"),
+            "M2 failed: opaque extension float must not be truncated by fmt"
+        );
+
+        // H8 stale shard cleanup on second `save_dir` after removing a glyph.
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = tmp.path().join("clean.lilufo");
+        let mut sdoc = sample_doc();
+        let mut extra = sdoc.glyphs["o"].clone();
+        extra.unicodes = vec!["U+0391".into()]; // grek.json
+        sdoc.glyphs.insert("Alpha".into(), extra);
+        save_dir(&sdoc, &pkg).unwrap();
+        assert!(pkg.join("glyphs/grek.json").is_file());
+        sdoc.glyphs.remove("Alpha");
+        save_dir(&sdoc, &pkg).unwrap();
+        assert!(
+            !pkg.join("glyphs/grek.json").exists(),
+            "H8 failed: stale shard grek.json must be removed on overwrite"
+        );
+
+        // H7: STAT `<labels>` + `rvrn` (`processing="first"`) + interpolated `metric_samples`.
+        let mut stat_doc = sample_doc();
+        stat_doc.font.stat = Some(model::StatTable {
+            elidable_fallback_name: Some("Regular".into()),
+            design_axes: vec![model::StatDesignAxis {
+                tag: "wght".into(),
+                name: "Weight".into(),
+                ordering: 0,
+            }],
+            axis_values: vec![model::StatAxisValue {
+                axis: Some("wght".into()),
+                name: "Regular".into(),
+                value: Some(400.0),
+                range_min: None,
+                range_max: None,
+                linked_value: Some(700.0),
+                location: BTreeMap::new(),
+                elidable: true,
+                older_sibling: false,
+            }],
+        });
+        let g = stat_doc.glyphs.get_mut("o").unwrap();
+        g.variants = vec![model::Variant {
+            id: "alt".into(),
+            when: BTreeMap::from([("wght".into(), [600.0, 700.0])]),
+            origin: g.origin.clone(),
+            samples: vec![],
+            trajectories: vec![],
+        }];
+        let ds_out = tmp.path().join("stat-ds");
+        let rep = export_designspace(&stat_doc, None, &ds_out).unwrap();
+        let ds_xml = std::fs::read_to_string(&rep.designspace_path).unwrap();
+        assert!(ds_xml.contains("<labels>") && ds_xml.contains("linkeduservalue=\"700\""));
+        assert!(ds_xml.contains("<rules processing=\"first\">"));
     }
 }

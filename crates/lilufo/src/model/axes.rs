@@ -227,13 +227,13 @@ impl AxesDocument {
             .collect()
     }
 
-    /// Apply multi-axis `avar2` coupling rules in user space (spec §4.1 stage 3),
-    /// returning effective user-space coordinates clamped to each axis's `[min, max]`.
+    /// Apply multi-axis `avar2` coupling rules simultaneously from the common user-space input
+    /// (spec §4.1 stage 3), summing all rule deltas before clamping once to `[min, max]`.
     pub fn apply_avar2(&self, user_loc: &CoordMap) -> CoordMap {
         if self.avar2.is_empty() {
             return user_loc.clone();
         }
-        let mut eff = user_loc.clone();
+        let mut deltas: BTreeMap<String, f64> = BTreeMap::new();
         for rule in &self.avar2 {
             let mut weight = 1.0;
             for (axis_tag, &[min, peak, max]) in &rule.when {
@@ -251,13 +251,14 @@ impl AxesDocument {
                 continue;
             }
             for (target_tag, &delta) in &rule.set {
-                if let Some(ax) = self.axis(target_tag) {
-                    let base = eff.get(target_tag).copied().unwrap_or(ax.default);
-                    eff.insert(
-                        target_tag.clone(),
-                        (base + weight * delta).clamp(ax.min, ax.max),
-                    );
-                }
+                *deltas.entry(target_tag.clone()).or_insert(0.0) += weight * delta;
+            }
+        }
+        let mut eff = user_loc.clone();
+        for (target_tag, total_delta) in deltas {
+            if let Some(ax) = self.axis(&target_tag) {
+                let base = user_loc.get(&target_tag).copied().unwrap_or(ax.default);
+                eff.insert(target_tag, (base + total_delta).clamp(ax.min, ax.max));
             }
         }
         eff

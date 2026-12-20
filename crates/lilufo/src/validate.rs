@@ -188,9 +188,18 @@ pub fn validate(doc: &Document) -> ValidationReport {
             }
         }
 
+        let active_axes = style_info.axes.as_ref().or(doc.axes.as_ref());
         for (glyph_name, glyph) in glyphs {
             report.glyph_count += 1;
-            validate_glyph(doc, style_name, glyph_name, glyph, grid, &mut report);
+            validate_glyph(
+                doc,
+                active_axes,
+                style_name,
+                glyph_name,
+                glyph,
+                grid,
+                &mut report,
+            );
         }
     }
 
@@ -203,6 +212,7 @@ pub fn validate(doc: &Document) -> ValidationReport {
 
 fn validate_glyph(
     doc: &Document,
+    axes: Option<&crate::model::AxesDocument>,
     style_name: &str,
     glyph_name: &str,
     glyph: &Glyph,
@@ -211,7 +221,7 @@ fn validate_glyph(
 ) {
     let gpath = format!("{style_name}.glyphs.{glyph_name}");
 
-    if let Err(err) = glyph.origin.at.resolve(doc.axes.as_ref()) {
+    if let Err(err) = glyph.origin.at.resolve(axes) {
         report.error("invalid_origin_location", format!("{gpath}.origin.at"), err);
     }
 
@@ -233,7 +243,7 @@ fn validate_glyph(
     for sample in &glyph.samples {
         report.sample_count += 1;
         let spath = format!("{gpath}.samples.{}", sample.id);
-        if let Err(err) = sample.at.resolve(doc.axes.as_ref()) {
+        if let Err(err) = sample.at.resolve(axes) {
             report.error("invalid_sample_location", format!("{spath}.at"), err);
         }
 
@@ -247,10 +257,12 @@ fn validate_glyph(
                     );
                     continue;
                 };
+                let mut expected_keys = HashSet::new();
                 for seg in &contour.segments {
                     let Some(key) = seg.sample_key() else {
                         continue;
                     };
+                    expected_keys.insert(key);
                     let expected_arity = seg.sample_arity();
                     match sample_rows.get(key) {
                         None => report.error(
@@ -271,6 +283,17 @@ fn validate_glyph(
                                 record_grid_points(coords, grid_spec, &mut report.grid_stats);
                             }
                         }
+                    }
+                }
+                for row_key in sample_rows.keys() {
+                    if !expected_keys.contains(row_key.as_str()) {
+                        report.error(
+                            "incompatible_extra_node",
+                            format!("{spath}.contours.{}.{row_key}", contour.id),
+                            format!(
+                                "sample supplies row key {row_key:?} absent from origin contour"
+                            ),
+                        );
                     }
                 }
             }
@@ -307,7 +330,7 @@ fn validate_glyph(
         report.trajectory_count += 1;
         let tpath = format!("{gpath}.trajectories.{}", traj.id);
         for endpoint in &traj.span {
-            if let Err(err) = endpoint.resolve(doc.axes.as_ref()) {
+            if let Err(err) = endpoint.resolve(axes) {
                 report.error("invalid_trajectory_span", format!("{tpath}.span"), err);
             }
         }
@@ -405,9 +428,65 @@ fn validate_contour_origin(
             "contour must begin with M or Q_RING",
         );
     }
+    if matches!(first, Segment::QuadRing { .. }) && contour.segments.len() != 1 {
+        report.error(
+            "invalid_quad_ring",
+            format!("{gpath}.origin.{}", contour.id),
+            "Q_RING must be the sole segment in its contour",
+        );
+    }
+    let is_open = contour.role == crate::model::ContourRole::Open
+        || contour.winding == crate::model::Winding::Open;
+    if matches!(first, Segment::Move { .. })
+        && !is_open
+        && !matches!(
+            contour.segments.last(),
+            Some(Segment::Close | Segment::CloseCubic { .. } | Segment::CloseQuad { .. })
+        )
+    {
+        report.error(
+            "unclosed_contour",
+            format!("{gpath}.origin.{}", contour.id),
+            "closed contour starting with M must terminate with Z, ZC, or ZQ",
+        );
+    }
 
+    let last_idx = contour.segments.len() - 1;
     for (idx, seg) in contour.segments.iter().enumerate() {
+        if idx > 0 && matches!(seg, Segment::Move { .. }) {
+            report.error(
+                "misplaced_move",
+                format!("{gpath}.origin.{}.segments[{idx}]", contour.id),
+                "M segment is only permitted at index 0",
+            );
+        }
+        if idx < last_idx
+            && matches!(
+                seg,
+                Segment::Close | Segment::CloseCubic { .. } | Segment::CloseQuad { .. }
+            )
+        {
+            report.error(
+                "misplaced_close",
+                format!("{gpath}.origin.{}.segments[{idx}]", contour.id),
+                "closing segment (Z/ZC/ZQ) is only permitted as the final segment",
+            );
+        }
+        if idx > 0 && matches!(seg, Segment::QuadRing { .. }) {
+            report.error(
+                "invalid_quad_ring",
+                format!("{gpath}.origin.{}.segments[{idx}]", contour.id),
+                "Q_RING must be the sole segment in its contour",
+            );
+        }
         if let Some((node_id, pos)) = seg.on_curve() {
+            if matches!(node_id, "Z" | "ZC" | "ZQ") {
+                report.error(
+                    "reserved_node_id",
+                    format!("{gpath}.origin.{}.{node_id}", contour.id),
+                    format!("node ID {node_id:?} is reserved for contour closure rows"),
+                );
+            }
             if !local_ids.insert(node_id.to_owned()) {
                 report.error(
                     "duplicate_node_id",

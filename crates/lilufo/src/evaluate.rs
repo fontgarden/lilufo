@@ -97,78 +97,172 @@ fn loc_key(loc: &NormalizedLoc) -> Vec<(String, i64)> {
 
 /// Evaluate OpenType master tent supports for a set of normalized locations (including empty origin).
 ///
-/// Mirrors `fontTools.varLib.models.VariationModel._computeMasterSupports`.
+/// Implements the exact `fontTools.varLib.models.VariationModel` master sort order,
+/// axis-range initialization, and largest-ratio multi-axis box splitting algorithm.
 pub fn compute_master_supports(
     locations: &[NormalizedLoc],
 ) -> (Vec<usize>, Vec<BTreeMap<String, [f64; 3]>>) {
+    // 1. Collect per-axis value ranges `(min <= 0, max >= 0)` and on-axis point sets.
+    let mut axis_ranges: BTreeMap<String, (f64, f64)> = BTreeMap::new();
+    let mut axis_points: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+    let mut on_axis_counts: BTreeMap<String, usize> = BTreeMap::new();
+
+    for loc in locations {
+        for (axis, &v) in loc {
+            let entry = axis_ranges.entry(axis.clone()).or_insert((0.0, 0.0));
+            if v < entry.0 {
+                entry.0 = v;
+            }
+            if v > entry.1 {
+                entry.1 = v;
+            }
+        }
+        if loc.len() == 1
+            && let Some((axis, &v)) = loc.iter().next()
+        {
+            *on_axis_counts.entry(axis.clone()).or_insert(0) += 1;
+            let pts = axis_points.entry(axis.clone()).or_insert_with(|| vec![0.0]);
+            if !pts.iter().any(|&p| (p - v).abs() < 1e-9) {
+                pts.push(v);
+            }
+        }
+    }
+
+    // Order axes by decreasing on-axis master count, tie-breaking by tag.
+    let mut axis_order: Vec<String> = axis_ranges.keys().cloned().collect();
+    axis_order.sort_by(|a, b| {
+        let ca = on_axis_counts.get(a).copied().unwrap_or(0);
+        let cb = on_axis_counts.get(b).copied().unwrap_or(0);
+        cb.cmp(&ca).then_with(|| a.cmp(b))
+    });
+    let axis_rank: BTreeMap<&str, usize> = axis_order
+        .iter()
+        .enumerate()
+        .map(|(i, a)| (a.as_str(), i))
+        .collect();
+
+    // 2. Sort masters by `fontTools.varLib.models.VariationModel.getMasterLocationsSortKeyFunc`:
+    //    `(rank, -on_point_count, ordered_axis_indices, ordered_axes, signs, abs_values)`.
     let mut order: Vec<usize> = (0..locations.len()).collect();
-    order.sort_by(|&a, &b| {
-        let la = &locations[a];
-        let lb = &locations[b];
-        la.len()
-            .cmp(&lb.len())
-            .then_with(|| loc_key(la).cmp(&loc_key(lb)))
+    order.sort_by(|&ia, &ib| {
+        let sort_key = |loc: &NormalizedLoc| {
+            let rank = loc.len();
+            let on_point_count = loc
+                .iter()
+                .filter(|(ax, v)| {
+                    axis_points
+                        .get(*ax)
+                        .is_some_and(|pts| pts.iter().any(|p| (p - **v).abs() < 1e-9))
+                })
+                .count();
+            let mut ordered: Vec<&String> = loc.keys().collect();
+            ordered.sort_by_key(|ax| {
+                (
+                    axis_rank.get(ax.as_str()).copied().unwrap_or(0x10000),
+                    (*ax).as_str(),
+                )
+            });
+            let idx_vec: Vec<usize> = ordered
+                .iter()
+                .map(|ax| axis_rank.get(ax.as_str()).copied().unwrap_or(0x10000))
+                .collect();
+            let names: Vec<String> = ordered.iter().map(|ax| (*ax).clone()).collect();
+            let signs: Vec<i8> = ordered
+                .iter()
+                .map(|ax| {
+                    let v = loc[*ax];
+                    if v < 0.0 {
+                        -1
+                    } else if v > 0.0 {
+                        1
+                    } else {
+                        0
+                    }
+                })
+                .collect();
+            let abs_vals: Vec<i64> = ordered
+                .iter()
+                .map(|ax| (loc[*ax].abs() * 1_000_000.0).round() as i64)
+                .collect();
+            (
+                rank,
+                std::cmp::Reverse(on_point_count),
+                idx_vec,
+                names,
+                signs,
+                abs_vals,
+            )
+        };
+        sort_key(&locations[ia])
+            .cmp(&sort_key(&locations[ib]))
+            .then_with(|| ia.cmp(&ib))
     });
 
-    let mut supports = Vec::with_capacity(order.len());
-    for (pos_i, &idx_i) in order.iter().enumerate() {
-        let loc_i = &locations[idx_i];
-        let mut box_map: BTreeMap<String, [f64; 3]> = BTreeMap::new();
-        for (axis, &peak) in loc_i {
+    // 3. Initialize full regions and split strictly against earlier same-axis-set masters.
+    let mut regions: Vec<BTreeMap<String, [f64; 3]>> = Vec::with_capacity(order.len());
+    for &idx in &order {
+        let mut region = BTreeMap::new();
+        for (axis, &peak) in &locations[idx] {
+            let (ax_min, ax_max) = axis_ranges.get(axis).copied().unwrap_or((-1.0, 1.0));
             if peak > 0.0 {
-                box_map.insert(axis.clone(), [0.0, peak, 1.0]);
+                region.insert(axis.clone(), [0.0, peak, ax_max]);
             } else {
-                box_map.insert(axis.clone(), [-1.0, peak, 0.0]);
+                region.insert(axis.clone(), [ax_min, peak, 0.0]);
             }
         }
+        regions.push(region);
+    }
 
-        // Tighten tent against every other master whose active axes are a subset of `loc_i`'s axes
-        // (and against earlier or same-axis masters so neighboring peaks never overlap).
-        for (pos_j, &idx_j) in order.iter().enumerate() {
-            if pos_i == pos_j {
+    let mut supports: Vec<BTreeMap<String, [f64; 3]>> = Vec::with_capacity(regions.len());
+    for i in 0..regions.len() {
+        let mut region = regions[i].clone();
+        for prev in &regions[..i] {
+            // Only masters active on the EXACT same axis set participate.
+            if prev.len() != region.len() || !prev.keys().all(|k| region.contains_key(k)) {
                 continue;
             }
-            let loc_j = &locations[idx_j];
-            if loc_j.is_empty() {
+            // Relevant iff every prev peak sits inside `(lower, upper)` or equals `peak`.
+            let relevant = region.iter().all(|(axis, &[lower, peak, upper])| {
+                let prev_peak = prev[axis][1];
+                (prev_peak - peak).abs() < 1e-12 || (lower < prev_peak && prev_peak < upper)
+            });
+            if !relevant {
                 continue;
             }
-            // Only masters active on a subset of `loc_i`'s axes can bound `loc_i`.
-            if !loc_j.keys().all(|k| loc_i.contains_key(k)) {
-                continue;
-            }
-            // Check compatibility on axes where both are non-zero: find axes where they differ.
-            let mut differing_axis: Option<(&String, f64)> = None;
-            let mut multiple_diff = false;
-            let mut sign_mismatch = false;
-            for (axis, &peak_i) in loc_i {
-                let peak_j = loc_j.get(axis).copied().unwrap_or(0.0);
-                if peak_j != 0.0 && peak_j.signum() != peak_i.signum() {
-                    sign_mismatch = true;
-                    break;
-                }
-                if (peak_j - peak_i).abs() > 1e-9 {
-                    if differing_axis.is_some() {
-                        multiple_diff = true;
-                        break;
+
+            // Split in whichever direction(s) maximize range ratio (keeping ties for symmetry).
+            let mut best_axes: Vec<(String, [f64; 3])> = Vec::new();
+            let mut best_ratio = -1.0_f64;
+            for (axis, &[lower, loc_v, upper]) in &region {
+                let val = prev[axis][1];
+                let (new_triple, ratio) = if val < loc_v - 1e-12 {
+                    let denom = lower - loc_v;
+                    if denom.abs() < 1e-12 {
+                        continue;
                     }
-                    differing_axis = Some((axis, peak_j));
+                    ([val, loc_v, upper], (val - loc_v) / denom)
+                } else if val > loc_v + 1e-12 {
+                    let denom = upper - loc_v;
+                    if denom.abs() < 1e-12 {
+                        continue;
+                    }
+                    ([lower, loc_v, val], (val - loc_v) / denom)
+                } else {
+                    continue;
+                };
+                if ratio > best_ratio + 1e-12 {
+                    best_axes.clear();
+                    best_ratio = ratio;
+                    best_axes.push((axis.clone(), new_triple));
+                } else if (ratio - best_ratio).abs() <= 1e-12 {
+                    best_axes.push((axis.clone(), new_triple));
                 }
             }
-            if sign_mismatch || multiple_diff {
-                continue;
-            }
-            if let Some((axis, peak_j)) = differing_axis
-                && let Some(bounds) = box_map.get_mut(axis)
-            {
-                let [min, peak, max] = *bounds;
-                if peak_j > min && peak_j < peak {
-                    bounds[0] = peak_j;
-                } else if peak_j > peak && peak_j < max {
-                    bounds[2] = peak_j;
-                }
+            for (axis, triple) in best_axes {
+                region.insert(axis, triple);
             }
         }
-        supports.push(box_map);
+        supports.push(region);
     }
 
     (order, supports)
@@ -247,13 +341,111 @@ pub fn missing_orthogonal_brackets(
     out
 }
 
+/// Per-component interpolation state supporting both decomposed `VARC` fields and legacy affine matrices.
+#[derive(Clone, Debug)]
+struct ComponentState {
+    use_affine: bool,
+    affine: [f64; 6],
+    translate: [f64; 2],
+    rotate: f64,
+    scale: [f64; 2],
+    skew: [f64; 2],
+    center: [f64; 2],
+    location: BTreeMap<String, f64>,
+}
+
+impl ComponentState {
+    fn from_comp(c: &VarcComponent) -> Self {
+        Self {
+            use_affine: c.affine.is_some(),
+            affine: c.to_affine(),
+            translate: c.translate,
+            rotate: c.rotate,
+            scale: c.scale,
+            skew: c.skew,
+            center: c.center,
+            location: c.location.clone(),
+        }
+    }
+
+    fn zero_like(&self) -> Self {
+        Self {
+            use_affine: self.use_affine,
+            affine: [0.0; 6],
+            translate: [0.0, 0.0],
+            rotate: 0.0,
+            scale: [0.0, 0.0],
+            skew: [0.0, 0.0],
+            center: [0.0, 0.0],
+            location: self.location.keys().map(|k| (k.clone(), 0.0)).collect(),
+        }
+    }
+
+    fn lerp(a: &Self, b: &Self, t: f64) -> Self {
+        let mut affine = [0.0; 6];
+        for k in 0..6 {
+            affine[k] = a.affine[k] + t * (b.affine[k] - a.affine[k]);
+        }
+        let mut location = BTreeMap::new();
+        for (k, &va) in &a.location {
+            let vb = b.location.get(k).copied().unwrap_or(va);
+            location.insert(k.clone(), va + t * (vb - va));
+        }
+        for (k, &vb) in &b.location {
+            if !location.contains_key(k) {
+                location.insert(k.clone(), t * vb);
+            }
+        }
+        Self {
+            use_affine: a.use_affine || b.use_affine,
+            affine,
+            translate: [
+                a.translate[0] + t * (b.translate[0] - a.translate[0]),
+                a.translate[1] + t * (b.translate[1] - a.translate[1]),
+            ],
+            rotate: a.rotate + t * (b.rotate - a.rotate),
+            scale: [
+                a.scale[0] + t * (b.scale[0] - a.scale[0]),
+                a.scale[1] + t * (b.scale[1] - a.scale[1]),
+            ],
+            skew: [
+                a.skew[0] + t * (b.skew[0] - a.skew[0]),
+                a.skew[1] + t * (b.skew[1] - a.skew[1]),
+            ],
+            center: [
+                a.center[0] + t * (b.center[0] - a.center[0]),
+                a.center[1] + t * (b.center[1] - a.center[1]),
+            ],
+            location,
+        }
+    }
+
+    fn add_scaled(&mut self, d: &Self, w: f64) {
+        self.use_affine = self.use_affine || d.use_affine;
+        for k in 0..6 {
+            self.affine[k] += w * d.affine[k];
+        }
+        for k in 0..2 {
+            self.translate[k] += w * d.translate[k];
+            self.scale[k] += w * d.scale[k];
+            self.skew[k] += w * d.skew[k];
+            self.center[k] += w * d.center[k];
+        }
+        self.rotate += w * d.rotate;
+        for (k, &dv) in &d.location {
+            *self.location.entry(k.clone()).or_insert(0.0) += w * dv;
+        }
+    }
+}
+
 /// Snapshot of a full glyph state used as a master in `VariationModel`.
 #[derive(Clone, Debug)]
 struct MasterState {
     norm: NormalizedLoc,
     width: f64,
+    v_advance: Option<f64>,
     anchors: BTreeMap<String, [f64; 2]>,
-    components: Vec<[f64; 6]>,
+    components: Vec<ComponentState>,
     rows: BTreeMap<String, BTreeMap<String, Vec<[f64; 2]>>>,
 }
 
@@ -273,11 +465,12 @@ impl MasterState {
             .origin
             .components
             .iter()
-            .map(VarcComponent::to_affine)
+            .map(ComponentState::from_comp)
             .collect();
         Self {
             norm: NormalizedLoc::new(),
             width: glyph.origin.width,
+            v_advance: glyph.origin.v_advance,
             anchors: glyph.origin.anchors.clone(),
             components,
             rows,
@@ -290,12 +483,17 @@ impl MasterState {
         if let Some(w) = sample.width {
             state.width = w;
         }
+        if let Some(va) = sample.v_advance {
+            state.v_advance = Some(va);
+        }
         for (name, pos) in &sample.anchors {
             state.anchors.insert(name.clone(), *pos);
         }
         for (idx, comp) in glyph.origin.components.iter().enumerate() {
             if let Some(override_comp) = sample.components.get(&comp.id) {
-                state.components[idx] = override_comp.to_affine();
+                let mut cs = ComponentState::from_comp(override_comp);
+                cs.use_affine = state.components[idx].use_affine || override_comp.affine.is_some();
+                state.components[idx] = cs;
             }
         }
         for (cid, sample_rows) in &sample.contours {
@@ -312,6 +510,12 @@ impl MasterState {
         let mut out = a.clone();
         out.norm = norm;
         out.width = a.width + t * (b.width - a.width);
+        out.v_advance = match (a.v_advance, b.v_advance) {
+            (Some(va), Some(vb)) => Some(va + t * (vb - va)),
+            (Some(va), None) => Some(va),
+            (None, Some(vb)) => Some(vb),
+            (None, None) => None,
+        };
         for (name, pos_a) in &a.anchors {
             if let Some(pos_b) = b.anchors.get(name) {
                 out.anchors.insert(
@@ -323,13 +527,8 @@ impl MasterState {
                 );
             }
         }
-        for (idx, mat_a) in a.components.iter().enumerate() {
-            let mat_b = b.components[idx];
-            let mut m = [0.0; 6];
-            for k in 0..6 {
-                m[k] = mat_a[k] + t * (mat_b[k] - mat_a[k]);
-            }
-            out.components[idx] = m;
+        for (idx, comp_a) in a.components.iter().enumerate() {
+            out.components[idx] = ComponentState::lerp(comp_a, &b.components[idx], t);
         }
         for (cid, rows_a) in &a.rows {
             if let Some(rows_b) = b.rows.get(cid)
@@ -352,6 +551,9 @@ impl MasterState {
 
     fn add_scaled(&mut self, delta: &Self, weight: f64) {
         self.width += weight * delta.width;
+        if let Some(dv) = delta.v_advance {
+            *self.v_advance.get_or_insert(0.0) += weight * dv;
+        }
         for (name, d) in &delta.anchors {
             if let Some(cur) = self.anchors.get_mut(name) {
                 cur[0] += weight * d[0];
@@ -359,9 +561,7 @@ impl MasterState {
             }
         }
         for (cur, d) in self.components.iter_mut().zip(&delta.components) {
-            for k in 0..6 {
-                cur[k] += weight * d[k];
-            }
+            cur.add_scaled(d, weight);
         }
         for (cid, d_rows) in &delta.rows {
             if let Some(cur_rows) = self.rows.get_mut(cid) {
@@ -377,10 +577,31 @@ impl MasterState {
         }
     }
 
-    fn sub(&self, other: &Self) -> Self {
-        let mut out = self.clone();
-        out.add_scaled(other, -1.0);
-        out
+    fn zero_like(&self) -> Self {
+        let mut rows = BTreeMap::new();
+        for (cid, cmap) in &self.rows {
+            let mut zmap = BTreeMap::new();
+            for (k, pts) in cmap {
+                zmap.insert(k.clone(), vec![[0.0, 0.0]; pts.len()]);
+            }
+            rows.insert(cid.clone(), zmap);
+        }
+        Self {
+            norm: NormalizedLoc::new(),
+            width: 0.0,
+            v_advance: self.v_advance.map(|_| 0.0),
+            anchors: self
+                .anchors
+                .keys()
+                .map(|k| (k.clone(), [0.0, 0.0]))
+                .collect(),
+            components: self
+                .components
+                .iter()
+                .map(ComponentState::zero_like)
+                .collect(),
+            rows,
+        }
     }
 }
 
@@ -392,10 +613,22 @@ pub fn evaluate_glyph(
     glyph_name: &str,
     at: &CoordMap,
 ) -> Result<EvaluatedGlyph, String> {
-    let glyph = doc
-        .glyph(style_name, glyph_name)
+    let entries = doc.style_entries();
+    let (_, style_info, _, glyphs) = match style_name {
+        Some(want) => entries
+            .into_iter()
+            .find(|(k, _, _, _)| *k == want)
+            .ok_or_else(|| format!("style {want:?} not found"))?,
+        None => entries
+            .into_iter()
+            .next()
+            .ok_or_else(|| "document defines no styles".to_owned())?,
+    };
+    let glyph = glyphs
+        .get(glyph_name)
         .ok_or_else(|| format!("glyph {glyph_name:?} not found"))?;
-    evaluate_glyph_inner(glyph, doc.axes.as_ref(), at)
+    let active_axes = style_info.axes.as_ref().or(doc.axes.as_ref());
+    evaluate_glyph_inner(glyph, active_axes, at)
 }
 
 /// Evaluate a directional kerning table at user-space coordinates `at`.
@@ -463,7 +696,10 @@ pub fn evaluate_kerning(
                 value += s * d;
             }
         }
-        if value.abs() > 1e-6 {
+        // C1 fix: retain explicit zero values for exception pairs (glyph-glyph, glyph-class,
+        // class-glyph) so class kerning never leaks through an intentional 0 exception.
+        let is_exception = !(pair.0.starts_with('@') && pair.1.starts_with('@'));
+        if value.abs() > 1e-6 || is_exception {
             out.insert((pair.0.clone(), pair.1.clone()), value);
         }
     }
@@ -510,13 +746,37 @@ fn evaluate_glyph_inner(
         raw_query.insert(k.clone(), *v);
     }
 
-    // Stages 2 & 3: avar1 normalization + multi-axis avar2 coupling -> effective query.
+    // Stages 2 & 3: avar1 normalization + multi-axis avar2 coupling ONCE -> effective query.
     let query = match axes {
         Some(axes_doc) => axes_doc.apply_avar2(&raw_query),
         None => raw_query,
     };
 
-    // Stage 4: Topological variant substitution (`when` condition boxes).
+    evaluate_glyph_at_effective(glyph, axes, &query, true)
+}
+
+/// Pure field evaluator on an already-coupled effective location `query` (never reapplies `avar2`).
+pub(crate) fn evaluate_glyph_at_effective(
+    glyph: &Glyph,
+    axes: Option<&AxesDocument>,
+    query: &CoordMap,
+    apply_hoi: bool,
+) -> Result<EvaluatedGlyph, String> {
+    // Reject reserved closure node IDs (`"Z"`, `"ZC"`, `"ZQ"`) before indexing coordinate rows.
+    for contour in &glyph.origin.contours {
+        for seg in &contour.segments {
+            if let Some((nid, _)) = seg.on_curve()
+                && matches!(nid, "Z" | "ZC" | "ZQ")
+            {
+                return Err(format!(
+                    "contour {:?} uses reserved node ID {nid:?}",
+                    contour.id
+                ));
+            }
+        }
+    }
+
+    // Stage 4: Topological variant substitution (`when` condition boxes) using already-coupled `query`.
     if let Some(variant) = glyph.variants.iter().find(|v| {
         !v.when.is_empty()
             && v.when.iter().all(|(axis_tag, &[min, max])| {
@@ -533,10 +793,11 @@ fn evaluate_glyph_inner(
         switched.samples = variant.samples.clone();
         switched.trajectories = variant.trajectories.clone();
         switched.variants.clear();
-        return evaluate_glyph_inner(&switched, axes, &query);
+        return evaluate_glyph_at_effective(&switched, axes, query, apply_hoi);
     }
 
-    let query_norm = normalize_location(axes, &origin_loc, &query);
+    let origin_loc = glyph.origin.at.resolve(axes)?;
+    let query_norm = normalize_location(axes, &origin_loc, query);
 
     let origin_state = MasterState::from_origin(glyph);
 
@@ -544,11 +805,13 @@ fn evaluate_glyph_inner(
     let mut full_user_locs: Vec<CoordMap> = vec![origin_loc.clone()];
     let mut full_states: Vec<MasterState> = vec![origin_state.clone()];
     let mut sparse_samples: Vec<&Sample> = Vec::new();
+    let mut seen_norm_keys: BTreeSet<Vec<(String, i64)>> = BTreeSet::from([Vec::new()]);
 
     for sample in &glyph.samples {
         if sample.deltas.is_some()
             && sample.contours.is_empty()
             && sample.width.is_none()
+            && sample.v_advance.is_none()
             && sample.anchors.is_empty()
             && sample.components.is_empty()
         {
@@ -557,7 +820,11 @@ fn evaluate_glyph_inner(
         }
         let sample_loc = sample.at.resolve(axes)?;
         let norm = normalize_location(axes, &origin_loc, &sample_loc);
-        if norm.is_empty() {
+        let nkey = loc_key(&norm);
+        if norm.is_empty() || !seen_norm_keys.insert(nkey) {
+            if sample.deltas.is_some() {
+                sparse_samples.push(sample);
+            }
             continue;
         }
         let state = MasterState::from_sample(glyph, &origin_state, sample, norm);
@@ -572,8 +839,19 @@ fn evaluate_glyph_inner(
     let brackets = missing_orthogonal_brackets(axes, &origin_loc, &full_user_locs);
     for (u_loc, i, j, t) in brackets {
         let norm = normalize_location(axes, &origin_loc, &u_loc);
-        let interp = MasterState::lerp(&full_states[i], &full_states[j], t, norm);
-        full_states.push(interp);
+        if seen_norm_keys.insert(loc_key(&norm)) {
+            let interp = MasterState::lerp(&full_states[i], &full_states[j], t, norm);
+            full_states.push(interp);
+        }
+    }
+
+    // If any full sample sets `affine` on component `idx`, mark `use_affine` consistently across states.
+    for idx in 0..origin_state.components.len() {
+        if full_states.iter().any(|s| s.components[idx].use_affine) {
+            for s in &mut full_states {
+                s.components[idx].use_affine = true;
+            }
+        }
     }
 
     // Solve exact OpenType `VariationModel` master supports and deltas.
@@ -593,7 +871,7 @@ fn evaluate_glyph_inner(
     }
 
     // Accumulate full-master variation field at `query_norm`.
-    let mut current = origin_state.sub(&origin_state); // zero-initialized MasterState
+    let mut current = origin_state.zero_like();
     for (pos, delta) in master_deltas.iter().enumerate() {
         let s = support_scalar(&supports[pos], &query_norm);
         if s != 0.0 {
@@ -602,7 +880,7 @@ fn evaluate_glyph_inner(
     }
 
     let mut width = current.width;
-    let mut v_advance = glyph.origin.v_advance;
+    let mut v_advance = current.v_advance;
     let mut anchors = current.anchors;
     let mut coords = current.rows;
     let mut components: Vec<VarcComponent> = glyph
@@ -610,16 +888,26 @@ fn evaluate_glyph_inner(
         .components
         .iter()
         .zip(&current.components)
-        .map(|(orig_comp, &mat)| {
+        .map(|(orig_comp, cs)| {
             let mut c = orig_comp.clone();
-            c.affine = Some(mat);
-            c.translate = [mat[4], mat[5]];
+            if cs.use_affine {
+                c.affine = Some(cs.affine);
+                c.translate = [cs.affine[4], cs.affine[5]];
+            } else {
+                c.affine = None;
+                c.translate = cs.translate;
+                c.rotate = cs.rotate;
+                c.scale = cs.scale;
+                c.skew = cs.skew;
+                c.center = cs.center;
+                c.location = cs.location.clone();
+            }
             c
         })
         .collect();
 
     // Stage 5b: Smooth `hoi_pass_through` Catmull-Rom cubic Hermite nonlinear deviation
-    // across ordered 1D knot chains containing one or more `HoiPassThrough` full samples.
+    // across ordered 1D/multi-axis knot chains containing one or more `HoiPassThrough` full samples.
     let has_pass_through = glyph
         .samples
         .iter()
@@ -631,6 +919,8 @@ fn evaluate_glyph_inner(
             &origin_loc,
             &full_states,
             &query_norm,
+            &mut width,
+            &mut anchors,
             &mut coords,
         );
     }
@@ -641,7 +931,7 @@ fn evaluate_glyph_inner(
             continue;
         };
         let sample_loc = sample.at.resolve(axes)?;
-        let weight = sparse_sample_scalar(axes, &origin_loc, &sample_loc, &sample.support, &query);
+        let weight = sparse_sample_scalar(axes, &origin_loc, &sample_loc, &sample.support, query);
         if weight.abs() < 1e-9 {
             continue;
         }
@@ -671,196 +961,201 @@ fn evaluate_glyph_inner(
     }
 
     // 3. Apply multi-axis Higher-Order Interpolation (HOI) nonlinear deviations (spec §4.1 stage 7).
-    for traj in &glyph.trajectories {
-        if traj.suspended.is_some() {
-            continue;
-        }
-        let lower_loc = traj.span[0].resolve(axes)?;
-        let upper_loc = traj.span[1].resolve(axes)?;
-        let a0 = lower_loc.get(&traj.axis).copied().unwrap_or(0.0);
-        let a1 = upper_loc.get(&traj.axis).copied().unwrap_or(1.0);
-        if (a1 - a0).abs() < 1e-9 {
-            continue;
-        }
-        let q_val = query.get(&traj.axis).copied().unwrap_or(a0);
-        // Evaluate span progress `t` in post-avar1 normalized space when axis metadata is present.
-        let t = if let Some(ax) = axes.and_then(|a| a.axis(&traj.axis)) {
-            let n0 = ax.normalize(a0);
-            let n1 = ax.normalize(a1);
-            let nq = ax.normalize(q_val);
-            if (n1 - n0).abs() < 1e-9 {
-                (q_val - a0) / (a1 - a0)
+    if apply_hoi {
+        for traj in &glyph.trajectories {
+            if traj.suspended.is_some() {
+                continue;
+            }
+            let lower_loc = traj.span[0].resolve(axes)?;
+            let upper_loc = traj.span[1].resolve(axes)?;
+            let a0 = lower_loc.get(&traj.axis).copied().unwrap_or(0.0);
+            let a1 = upper_loc.get(&traj.axis).copied().unwrap_or(1.0);
+            if (a1 - a0).abs() < 1e-9 {
+                continue;
+            }
+            let q_val = query.get(&traj.axis).copied().unwrap_or(a0);
+            // Evaluate span progress `t` in post-avar1 normalized space when axis metadata is present.
+            let t = if let Some(ax) = axes.and_then(|a| a.axis(&traj.axis)) {
+                let n0 = ax.normalize(a0);
+                let n1 = ax.normalize(a1);
+                let nq = ax.normalize(q_val);
+                if (n1 - n0).abs() < 1e-9 {
+                    (q_val - a0) / (a1 - a0)
+                } else {
+                    (nq - n0) / (n1 - n0)
+                }
             } else {
-                (nq - n0) / (n1 - n0)
+                (q_val - a0) / (a1 - a0)
+            };
+            if t <= 0.0 || t >= 1.0 {
+                continue;
             }
-        } else {
-            (q_val - a0) / (a1 - a0)
-        };
-        if t <= 0.0 || t >= 1.0 {
-            continue;
-        }
 
-        let mut s_perp = 1.0;
-        for (orth_axis, &[min, peak, max]) in &traj.support {
-            let val = query.get(orth_axis).copied().unwrap_or(peak);
-            s_perp *= tent_scalar(min, peak, max, val);
-        }
-        if s_perp.abs() < 1e-9 {
-            continue;
-        }
-
-        let s = traj.timing.progress(t);
-
-        let mut loc_lower = query.clone();
-        loc_lower.insert(traj.axis.clone(), a0);
-        let mut loc_upper = query.clone();
-        loc_upper.insert(traj.axis.clone(), a1);
-
-        let eval_p0 = evaluate_linear_glyph(glyph, axes, &loc_lower)?;
-        let eval_p1 = evaluate_linear_glyph(glyph, axes, &loc_upper)?;
-        let base_p0 = collect_target_positions(&glyph.origin.contours, &eval_p0);
-        let base_p1 = collect_target_positions(&glyph.origin.contours, &eval_p1);
-        let pre_coords =
-            (traj.handle_policy == HandlePolicy::ProportionalChord).then(|| coords.clone());
-
-        match &traj.curve {
-            TrajectoryCurve::QuadraticBezier { controls } => {
-                for (pattern, ctrl) in controls {
-                    let matched = expand_target_keys(pattern, &base_p0);
-                    for target in matched {
-                        let (Some(&p0), Some(&p1)) = (base_p0.get(&target), base_p1.get(&target))
-                        else {
-                            continue;
-                        };
-                        let q_world = match traj.frame {
-                            TrajectoryFrame::World => *ctrl,
-                            TrajectoryFrame::Chord => chord_to_world(p0, p1, *ctrl),
-                        };
-                        let (mut c1, mut c2) = quad_to_cubic_controls(p0, q_world, p1);
-                        enforce_trajectory_joins(
-                            glyph, axes, &query, traj, &target, a0, a1, p0, p1, &mut c1, &mut c2,
-                        );
-                        let (dc1, dc2) = nonlinear_deviations(p0, c1, c2, p1);
-                        let dev = evaluate_multi_axis_deviation(dc1, dc2, s, s_perp);
-                        let carry = traj.handle_policy == HandlePolicy::FollowNode;
-                        apply_trajectory_delta(
-                            &glyph.origin.contours,
-                            &mut coords,
-                            &mut width,
-                            &mut v_advance,
-                            &mut anchors,
-                            &mut components,
-                            &target,
-                            dev,
-                            carry,
-                        );
-                    }
-                }
+            let mut s_perp = 1.0;
+            for (orth_axis, &[min, peak, max]) in &traj.support {
+                let val = query.get(orth_axis).copied().unwrap_or(peak);
+                s_perp *= tent_scalar(min, peak, max, val);
             }
-            TrajectoryCurve::CubicBezier { controls } => {
-                for (pattern, [ctrl1, ctrl2]) in controls {
-                    let matched = expand_target_keys(pattern, &base_p0);
-                    for target in matched {
-                        let (Some(&p0), Some(&p1)) = (base_p0.get(&target), base_p1.get(&target))
-                        else {
-                            continue;
-                        };
-                        let (mut c1, mut c2) = match traj.frame {
-                            TrajectoryFrame::World => (*ctrl1, *ctrl2),
-                            TrajectoryFrame::Chord => (
-                                chord_to_world(p0, p1, *ctrl1),
-                                chord_to_world(p0, p1, *ctrl2),
-                            ),
-                        };
-                        enforce_trajectory_joins(
-                            glyph, axes, &query, traj, &target, a0, a1, p0, p1, &mut c1, &mut c2,
-                        );
-                        let (dc1, dc2) = nonlinear_deviations(p0, c1, c2, p1);
-                        let dev = evaluate_multi_axis_deviation(dc1, dc2, s, s_perp);
-                        let carry = traj.handle_policy == HandlePolicy::FollowNode;
-                        apply_trajectory_delta(
-                            &glyph.origin.contours,
-                            &mut coords,
-                            &mut width,
-                            &mut v_advance,
-                            &mut anchors,
-                            &mut components,
-                            &target,
-                            dev,
-                            carry,
-                        );
-                    }
-                }
+            if s_perp.abs() < 1e-9 {
+                continue;
             }
-            TrajectoryCurve::CircularArc {
-                center,
-                direction,
-                sweep_deg,
-            } => {
-                let clockwise = direction == "cw";
-                let rows_p0 = &eval_p0.contour_rows;
-                let rows_p1 = &eval_p1.contour_rows;
-                for contour in &glyph.origin.contours {
-                    let Some(cur_rows) = coords.get_mut(&contour.id) else {
-                        continue;
-                    };
-                    let (Some(r0), Some(r1)) = (rows_p0.get(&contour.id), rows_p1.get(&contour.id))
-                    else {
-                        continue;
-                    };
-                    for seg in &contour.segments {
-                        let Some(key) = seg.sample_key() else {
-                            continue;
-                        };
-                        let addr = format!("{}.{key}", contour.id);
-                        if !matches_any_pattern(&addr, &traj.targets) {
-                            continue;
+
+            let s = traj.timing.progress(t);
+
+            let mut loc_lower = query.clone();
+            loc_lower.insert(traj.axis.clone(), a0);
+            let mut loc_upper = query.clone();
+            loc_upper.insert(traj.axis.clone(), a1);
+
+            let eval_p0 = evaluate_linear_at_effective(glyph, axes, &loc_lower)?;
+            let eval_p1 = evaluate_linear_at_effective(glyph, axes, &loc_upper)?;
+            let base_p0 = collect_target_positions(&glyph.origin.contours, &eval_p0);
+            let base_p1 = collect_target_positions(&glyph.origin.contours, &eval_p1);
+            let pre_coords =
+                (traj.handle_policy == HandlePolicy::ProportionalChord).then(|| coords.clone());
+
+            match &traj.curve {
+                TrajectoryCurve::QuadraticBezier { controls } => {
+                    for (pattern, ctrl) in controls {
+                        let matched = expand_target_keys(pattern, &base_p0);
+                        for target in matched {
+                            let (Some(&p0), Some(&p1)) =
+                                (base_p0.get(&target), base_p1.get(&target))
+                            else {
+                                continue;
+                            };
+                            let q_world = match traj.frame {
+                                TrajectoryFrame::World => *ctrl,
+                                TrajectoryFrame::Chord => chord_to_world(p0, p1, *ctrl),
+                            };
+                            let (mut c1, mut c2) = quad_to_cubic_controls(p0, q_world, p1);
+                            enforce_trajectory_joins(
+                                glyph, axes, query, traj, &target, a0, a1, p0, p1, &mut c1, &mut c2,
+                            );
+                            let (dc1, dc2) = nonlinear_deviations(p0, c1, c2, p1);
+                            let dev = evaluate_multi_axis_deviation(dc1, dc2, s, s_perp);
+                            let carry = traj.handle_policy == HandlePolicy::FollowNode;
+                            apply_trajectory_delta(
+                                &glyph.origin.contours,
+                                &mut coords,
+                                &mut width,
+                                &mut v_advance,
+                                &mut anchors,
+                                &mut components,
+                                &target,
+                                dev,
+                                carry,
+                            );
                         }
-                        if let (Some(pts_cur), Some(pts0), Some(pts1)) =
-                            (cur_rows.get_mut(key), r0.get(key), r1.get(key))
+                    }
+                }
+                TrajectoryCurve::CubicBezier { controls } => {
+                    for (pattern, [ctrl1, ctrl2]) in controls {
+                        let matched = expand_target_keys(pattern, &base_p0);
+                        for target in matched {
+                            let (Some(&p0), Some(&p1)) =
+                                (base_p0.get(&target), base_p1.get(&target))
+                            else {
+                                continue;
+                            };
+                            let (mut c1, mut c2) = match traj.frame {
+                                TrajectoryFrame::World => (*ctrl1, *ctrl2),
+                                TrajectoryFrame::Chord => (
+                                    chord_to_world(p0, p1, *ctrl1),
+                                    chord_to_world(p0, p1, *ctrl2),
+                                ),
+                            };
+                            enforce_trajectory_joins(
+                                glyph, axes, query, traj, &target, a0, a1, p0, p1, &mut c1, &mut c2,
+                            );
+                            let (dc1, dc2) = nonlinear_deviations(p0, c1, c2, p1);
+                            let dev = evaluate_multi_axis_deviation(dc1, dc2, s, s_perp);
+                            let carry = traj.handle_policy == HandlePolicy::FollowNode;
+                            apply_trajectory_delta(
+                                &glyph.origin.contours,
+                                &mut coords,
+                                &mut width,
+                                &mut v_advance,
+                                &mut anchors,
+                                &mut components,
+                                &target,
+                                dev,
+                                carry,
+                            );
+                        }
+                    }
+                }
+                TrajectoryCurve::CircularArc {
+                    center,
+                    direction,
+                    sweep_deg,
+                } => {
+                    let clockwise = direction == "cw";
+                    let rows_p0 = &eval_p0.contour_rows;
+                    let rows_p1 = &eval_p1.contour_rows;
+                    for contour in &glyph.origin.contours {
+                        let Some(cur_rows) = coords.get_mut(&contour.id) else {
+                            continue;
+                        };
+                        let (Some(r0), Some(r1)) =
+                            (rows_p0.get(&contour.id), rows_p1.get(&contour.id))
+                        else {
+                            continue;
+                        };
+                        for seg in &contour.segments {
+                            let Some(key) = seg.sample_key() else {
+                                continue;
+                            };
+                            let addr = format!("{}.{key}", contour.id);
+                            if !matches_any_pattern(&addr, &traj.targets) {
+                                continue;
+                            }
+                            if let (Some(pts_cur), Some(pts0), Some(pts1)) =
+                                (cur_rows.get_mut(key), r0.get(key), r1.get(key))
+                            {
+                                for ((cur, &p0), &p1) in pts_cur.iter_mut().zip(pts0).zip(pts1) {
+                                    let dev = circular_arc_deviation(
+                                        p0, p1, *center, clockwise, *sweep_deg, s, s_perp,
+                                    );
+                                    cur[0] += dev[0];
+                                    cur[1] += dev[1];
+                                }
+                            }
+                        }
+                    }
+                    for (aname, pos) in &mut anchors {
+                        let addr = format!("anchor:{aname}");
+                        if matches_any_pattern(&addr, &traj.targets)
+                            && let (Some(&p0), Some(&p1)) = (base_p0.get(&addr), base_p1.get(&addr))
                         {
-                            for ((cur, &p0), &p1) in pts_cur.iter_mut().zip(pts0).zip(pts1) {
-                                let dev = circular_arc_deviation(
-                                    p0, p1, *center, clockwise, *sweep_deg, s, s_perp,
-                                );
-                                cur[0] += dev[0];
-                                cur[1] += dev[1];
+                            let dev = circular_arc_deviation(
+                                p0, p1, *center, clockwise, *sweep_deg, s, s_perp,
+                            );
+                            pos[0] += dev[0];
+                            pos[1] += dev[1];
+                        }
+                    }
+                    for comp in &mut components {
+                        let addr = format!("component:{}", comp.id);
+                        if matches_any_pattern(&addr, &traj.targets)
+                            && let (Some(&p0), Some(&p1)) = (base_p0.get(&addr), base_p1.get(&addr))
+                        {
+                            let dev = circular_arc_deviation(
+                                p0, p1, *center, clockwise, *sweep_deg, s, s_perp,
+                            );
+                            comp.translate[0] += dev[0];
+                            comp.translate[1] += dev[1];
+                            if let Some(m) = comp.affine.as_mut() {
+                                m[4] += dev[0];
+                                m[5] += dev[1];
                             }
                         }
                     }
                 }
-                for (aname, pos) in &mut anchors {
-                    let addr = format!("anchor:{aname}");
-                    if matches_any_pattern(&addr, &traj.targets)
-                        && let (Some(&p0), Some(&p1)) = (base_p0.get(&addr), base_p1.get(&addr))
-                    {
-                        let dev = circular_arc_deviation(
-                            p0, p1, *center, clockwise, *sweep_deg, s, s_perp,
-                        );
-                        pos[0] += dev[0];
-                        pos[1] += dev[1];
-                    }
-                }
-                for comp in &mut components {
-                    let addr = format!("component:{}", comp.id);
-                    if matches_any_pattern(&addr, &traj.targets)
-                        && let (Some(&p0), Some(&p1)) = (base_p0.get(&addr), base_p1.get(&addr))
-                    {
-                        let dev = circular_arc_deviation(
-                            p0, p1, *center, clockwise, *sweep_deg, s, s_perp,
-                        );
-                        comp.translate[0] += dev[0];
-                        comp.translate[1] += dev[1];
-                        if let Some(m) = comp.affine.as_mut() {
-                            m[4] += dev[0];
-                            m[5] += dev[1];
-                        }
-                    }
-                }
             }
-        }
-        if let Some(before) = pre_coords {
-            apply_proportional_chord_handles(&glyph.origin.contours, &before, &mut coords);
+            if let Some(before) = pre_coords {
+                apply_proportional_chord_handles(&glyph.origin.contours, &before, &mut coords);
+            }
         }
     }
 
@@ -886,15 +1181,15 @@ fn evaluate_glyph_inner(
     })
 }
 
-fn evaluate_linear_glyph(
+fn evaluate_linear_at_effective(
     glyph: &Glyph,
     axes: Option<&AxesDocument>,
-    at: &CoordMap,
+    effective_loc: &CoordMap,
 ) -> Result<EvaluatedGlyph, String> {
     let mut temp = glyph.clone();
     temp.trajectories.clear();
     temp.variants.clear();
-    evaluate_glyph_inner(&temp, axes, at)
+    evaluate_glyph_at_effective(&temp, axes, effective_loc, false)
 }
 
 pub(crate) fn collect_target_positions(
@@ -1162,9 +1457,10 @@ fn apply_proportional_chord_handles(
 }
 
 /// Enforce optional `join_lower` / `join_upper` (`"c1"` / `"g1"` / `"g1_smooth"`) continuity
-/// between consecutive trajectory spans sharing an interior knot on the same axis.
+/// between consecutive trajectory spans sharing an interior knot on the same axis, differentiating
+/// with respect to post-`avar1` normalized coordinates so axis maps preserve exact continuity.
 #[allow(clippy::too_many_arguments)]
-fn enforce_trajectory_joins(
+pub(crate) fn enforce_trajectory_joins(
     glyph: &Glyph,
     axes: Option<&AxesDocument>,
     query: &CoordMap,
@@ -1177,7 +1473,16 @@ fn enforce_trajectory_joins(
     c1: &mut [f64; 2],
     c2: &mut [f64; 2],
 ) {
-    let h_self = (a1 - a0).abs();
+    let span_param_len = |u0: f64, u1: f64| -> f64 {
+        if let Some(ax) = axes.and_then(|a| a.axis(&traj.axis)) {
+            let dn = (ax.normalize(u1) - ax.normalize(u0)).abs();
+            if dn > 1e-9 {
+                return dn;
+            }
+        }
+        (u1 - u0).abs()
+    };
+    let h_self = span_param_len(a0, a1);
     if h_self < 1e-9 {
         return;
     }
@@ -1188,8 +1493,8 @@ fn enforce_trajectory_joins(
             l0.insert(other.axis.clone(), oa0);
             let mut l1 = query.clone();
             l1.insert(other.axis.clone(), oa1);
-            let e0 = evaluate_linear_glyph(glyph, axes, &l0).ok()?;
-            let e1 = evaluate_linear_glyph(glyph, axes, &l1).ok()?;
+            let e0 = evaluate_linear_at_effective(glyph, axes, &l0).ok()?;
+            let e1 = evaluate_linear_at_effective(glyph, axes, &l1).ok()?;
             let m0 = collect_target_positions(&glyph.origin.contours, &e0);
             let m1 = collect_target_positions(&glyph.origin.contours, &e1);
             let (&op0, &op1) = (m0.get(target)?, m1.get(target)?);
@@ -1231,7 +1536,7 @@ fn enforce_trajectory_joins(
             };
             let oa0 = ol0.get(&other.axis).copied().unwrap_or(0.0);
             let oa1 = ol1.get(&other.axis).copied().unwrap_or(0.0);
-            let h_other = (oa1 - oa0).abs();
+            let h_other = span_param_len(oa0, oa1);
             if (oa1 - a0).abs() > 1e-4 || h_other < 1e-9 {
                 continue;
             }
@@ -1280,7 +1585,7 @@ fn enforce_trajectory_joins(
             };
             let oa0 = ol0.get(&other.axis).copied().unwrap_or(0.0);
             let oa1 = ol1.get(&other.axis).copied().unwrap_or(0.0);
-            let h_other = (oa1 - oa0).abs();
+            let h_other = span_param_len(oa0, oa1);
             if (oa0 - a1).abs() > 1e-4 || h_other < 1e-9 {
                 continue;
             }
@@ -1318,13 +1623,17 @@ fn enforce_trajectory_joins(
 }
 
 /// Apply normative Catmull-Rom cubic Hermite smooth deviation along any 1D or multi-axis
-/// orthogonal slice chain containing one or more `SampleInterpolation::HoiPassThrough` samples (spec §9.1).
+/// orthogonal slice chain containing one or more `SampleInterpolation::HoiPassThrough` samples (spec §9.1),
+/// using interpolating `VariationModel` slice weights so same-side slices never over-accumulate.
+#[allow(clippy::too_many_arguments)]
 fn apply_hoi_pass_through(
     glyph: &Glyph,
     axes: Option<&AxesDocument>,
     origin_loc: &CoordMap,
     full_states: &[MasterState],
     query_norm: &NormalizedLoc,
+    width: &mut f64,
+    anchors: &mut BTreeMap<String, [f64; 2]>,
     coords: &mut ContourRows,
 ) {
     let mut active_axes: BTreeSet<String> = BTreeSet::new();
@@ -1382,41 +1691,44 @@ fn apply_hoi_pass_through(
             continue;
         }
 
-        let orth_locs: Vec<NormalizedLoc> = valid_slices.iter().map(|(o, _)| o.clone()).collect();
-        let mut slice_weights: Vec<f64> = Vec::with_capacity(valid_slices.len());
-        for (idx, (orth, _)) in valid_slices.iter().enumerate() {
-            if valid_slices.len() == 1 && orth.is_empty() {
-                slice_weights.push(1.0);
-                continue;
+        // Compute interpolating orthogonal-slice weights via `VariationModel`:
+        // ensures exact weight `1.0` at every authored slice and `0.0` elsewhere, never > 1.0.
+        let mut orth_query = query_norm.clone();
+        orth_query.remove(&axis_tag);
+        let has_zero_slice = valid_slices.iter().any(|(o, _)| o.is_empty());
+        let mut model_locs: Vec<NormalizedLoc> =
+            valid_slices.iter().map(|(o, _)| o.clone()).collect();
+        let zero_dummy_idx = if has_zero_slice {
+            None
+        } else {
+            model_locs.push(NormalizedLoc::new());
+            Some(model_locs.len() - 1)
+        };
+        let (order, supports) = compute_master_supports(&model_locs);
+        let n_slices = valid_slices.len();
+        let mut slice_weights = vec![0.0; n_slices];
+        // For each basis indicator e_j, solve VariationModel deltas and evaluate at `orth_query`.
+        for (slice_idx, weight_slot) in slice_weights.iter_mut().enumerate() {
+            let mut deltas = vec![0.0; order.len()];
+            for (pos_i, &orig_i) in order.iter().enumerate() {
+                let mut d = if orig_i == slice_idx { 1.0 } else { 0.0 };
+                for pos_j in 0..pos_i {
+                    let s = support_scalar(&supports[pos_j], &model_locs[orig_i]);
+                    if s != 0.0 {
+                        d -= s * deltas[pos_j];
+                    }
+                }
+                deltas[pos_i] = d;
             }
-            let mut w = 1.0;
-            for (ax, &v_s) in orth {
-                let qv = query_norm.get(ax).copied().unwrap_or(0.0);
-                if v_s > 0.0 {
-                    w *= tent_scalar(0.0, v_s, 1.0 + 1e-6, qv);
-                } else {
-                    w *= tent_scalar(-1.0 - 1e-6, v_s, 0.0, qv);
+            let mut val = 0.0;
+            for (pos, &d) in deltas.iter().enumerate() {
+                let s = support_scalar(&supports[pos], &orth_query);
+                if s != 0.0 {
+                    val += s * d;
                 }
             }
-            if orth.is_empty() {
-                let other_sum: f64 = orth_locs
-                    .iter()
-                    .enumerate()
-                    .filter(|&(j, o)| j != idx && !o.is_empty())
-                    .map(|(_, o)| {
-                        o.iter().fold(1.0, |acc, (ax, &vs)| {
-                            let qv = query_norm.get(ax).copied().unwrap_or(0.0);
-                            acc * if vs > 0.0 {
-                                tent_scalar(0.0, vs, 1.0 + 1e-6, qv)
-                            } else {
-                                tent_scalar(-1.0 - 1e-6, vs, 0.0, qv)
-                            }
-                        })
-                    })
-                    .sum();
-                w = (1.0 - other_sum).clamp(0.0, 1.0);
-            }
-            slice_weights.push(w);
+            let _ = zero_dummy_idx;
+            *weight_slot = val;
         }
 
         for ((_, knots), slice_w) in valid_slices.into_iter().zip(slice_weights) {
@@ -1432,6 +1744,40 @@ fn apply_hoi_pass_through(
             let (u1, st1) = knots[k + 1];
             let s = (q_u - u0) / (u1 - u0);
 
+            // Smooth width deviation.
+            let w_prev = k
+                .checked_sub(1)
+                .map(|pi| (knots[pi].0, [knots[pi].1.width, 0.0]));
+            let w_next = knots.get(k + 2).map(|(un, stn)| (*un, [stn.width, 0.0]));
+            let (wc1, wc2) = catmull_rom_hermite_controls(
+                w_prev,
+                u0,
+                [st0.width, 0.0],
+                u1,
+                [st1.width, 0.0],
+                w_next,
+            );
+            let (wdc1, wdc2) = nonlinear_deviations([st0.width, 0.0], wc1, wc2, [st1.width, 0.0]);
+            *width += evaluate_multi_axis_deviation(wdc1, wdc2, s, slice_w)[0];
+
+            // Smooth anchor deviations.
+            for (aname, &p0) in &st0.anchors {
+                if let (Some(&p1), Some(cur_a)) = (st1.anchors.get(aname), anchors.get_mut(aname)) {
+                    let prev = k
+                        .checked_sub(1)
+                        .and_then(|pi| knots[pi].1.anchors.get(aname).map(|&p| (knots[pi].0, p)));
+                    let next = knots
+                        .get(k + 2)
+                        .and_then(|(un, stn)| stn.anchors.get(aname).map(|&p| (*un, p)));
+                    let (c1, c2) = catmull_rom_hermite_controls(prev, u0, p0, u1, p1, next);
+                    let (dc1, dc2) = nonlinear_deviations(p0, c1, c2, p1);
+                    let dev = evaluate_multi_axis_deviation(dc1, dc2, s, slice_w);
+                    cur_a[0] += dev[0];
+                    cur_a[1] += dev[1];
+                }
+            }
+
+            // Smooth contour coordinate deviations.
             for (cid, rows0) in &st0.rows {
                 let (Some(rows1), Some(cur_rows)) = (st1.rows.get(cid), coords.get_mut(cid)) else {
                     continue;

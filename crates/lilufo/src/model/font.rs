@@ -37,14 +37,20 @@ impl LocalizedText {
 /// SPDX license metadata and reserved font names.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LicenseInfo {
-    /// SPDX license identifier (for example `"OFL-1.1"`, `"Apache-2.0"`).
+    /// SPDX license identifier (for example `"OFL-1.1"`, `"Apache-2.0"`, `"UNSPECIFIED"`).
     pub spdx: String,
     /// Reserved font names under OFL, if any.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reserved_names: Vec<String>,
-    /// Copyright notice.
+    /// Copyright notice (`name` ID 0).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copyright: Option<String>,
+    /// Optional verbatim license description (`name` ID 13 / `openTypeNameLicense`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Optional verbatim license URL (`name` ID 14 / `openTypeNameLicenseURL`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 /// Cryptographic source lineage for migrated or derived families.
@@ -70,6 +76,8 @@ pub struct LineageInfo {
 /// Optional OpenType `name` table entries.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ExtraNames {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trademark: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub designer: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

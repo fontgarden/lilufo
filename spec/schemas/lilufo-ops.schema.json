@@ -167,6 +167,42 @@
           ]
         },
         {
+          "description": "Create or update a decomposed `VARC` component by `component.id`.",
+          "type": "object",
+          "properties": {
+            "component": {
+              "$ref": "#/$defs/VarcComponent"
+            },
+            "op": {
+              "type": "string",
+              "const": "set_component"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "component"
+          ]
+        },
+        {
+          "description": "Create or update a glyph HOI trajectory by `trajectory.id`.",
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "set_trajectory"
+            },
+            "trajectory": {
+              "$ref": "#/$defs/Trajectory"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "trajectory"
+          ]
+        },
+        {
           "description": "Snap cubic handles of a contour to satisfy declared `\"tangent\": \"h\" | \"v\"` constraints.",
           "type": "object",
           "properties": {
@@ -186,6 +222,31 @@
         }
       ]
     },
+    "HandlePolicy": {
+      "description": "How connected off-curve outline handles move when their parent on-curve node follows a curved trajectory.",
+      "oneOf": [
+        {
+          "description": "Connected incoming/outgoing cubic handles inherit the parent node's nonlinear displacement.",
+          "type": "string",
+          "const": "follow_node"
+        },
+        {
+          "description": "Connected handles scale and rotate proportionally to each adjacent segment's new chord\n(preserving smooth drawn-stroke retractions and locked H/V tangents without manual `.in`/`.out`).",
+          "type": "string",
+          "const": "proportional_chord"
+        },
+        {
+          "description": "Connected handles rotate around the parent node along the circular-arc rotation angle.",
+          "type": "string",
+          "const": "rotate_with_tangent"
+        },
+        {
+          "description": "Handles are controlled by explicit separate `.in`/`.out` trajectory targets.",
+          "type": "string",
+          "const": "explicit"
+        }
+      ]
+    },
     "HandleSide": {
       "description": "Which side of an on-curve node's cubic handle to scale.",
       "type": "string",
@@ -193,6 +254,367 @@
         "in",
         "out",
         "both"
+      ]
+    },
+    "LocationSpec": {
+      "description": "A designspace location specified either by a `@bookmark` alias or explicit coordinates.",
+      "anyOf": [
+        {
+          "description": "Named bookmark reference such as `\"@regular\"` or `\"@bold\"`.",
+          "type": "string"
+        },
+        {
+          "description": "Explicit coordinate map such as `{\"wght\": 700, \"opsz\": 8}`.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      ]
+    },
+    "Trajectory": {
+      "description": "One authored Higher-Order Interpolation trajectory record inside a glyph.",
+      "type": "object",
+      "properties": {
+        "axis": {
+          "description": "Primary axis tag along which this trajectory acts (for example `\"wght\"`, `\"ROT1\"`).",
+          "type": "string"
+        },
+        "curve": {
+          "$ref": "#/$defs/TrajectoryCurve"
+        },
+        "frame": {
+          "$ref": "#/$defs/TrajectoryFrame",
+          "default": "world"
+        },
+        "handle_policy": {
+          "$ref": "#/$defs/HandlePolicy",
+          "default": "follow_node"
+        },
+        "id": {
+          "type": "string"
+        },
+        "join_lower": {
+          "description": "Optional join continuity hint at the lower span boundary (`\"g1_smooth\"`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "join_upper": {
+          "description": "Optional join continuity hint at the upper span boundary (`\"g1_smooth\"`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "span": {
+          "description": "Lower and upper span endpoints `[lower, upper]` (bookmarks or numeric coordinates).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LocationSpec"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "support": {
+          "description": "Optional orthogonal axis support tents `{axis: [min, peak, max]}`.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "maxItems": 3,
+            "minItems": 3
+          }
+        },
+        "suspended": {
+          "description": "Populated when a destructive edit removed a targeted node ID.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "targets": {
+          "description": "Target IDs (`\"outer.right\"`, `\"arm.*\"`, `\"anchor:top\"`, `\"component:comp0\"`).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "timing": {
+          "$ref": "#/$defs/TrajectoryTiming",
+          "default": "linear"
+        }
+      },
+      "required": [
+        "id",
+        "axis",
+        "span",
+        "curve"
+      ]
+    },
+    "TrajectoryCurve": {
+      "description": "Spatial trajectory shape over an axis span.",
+      "oneOf": [
+        {
+          "description": "Quadratic Bernstein Bézier curve: 1 control point per target node/anchor/component.",
+          "type": "object",
+          "properties": {
+            "controls": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "format": "double"
+                },
+                "maxItems": 2,
+                "minItems": 2
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "quadratic_bezier"
+            }
+          },
+          "required": [
+            "kind",
+            "controls"
+          ]
+        },
+        {
+          "description": "Cubic Bernstein Bézier curve: 2 control points per target node/anchor/component.",
+          "type": "object",
+          "properties": {
+            "controls": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "array",
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "number",
+                    "format": "double"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2
+                },
+                "maxItems": 2,
+                "minItems": 2
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "cubic_bezier"
+            }
+          },
+          "required": [
+            "kind",
+            "controls"
+          ]
+        },
+        {
+          "description": "Circular arc around `center` preventing midpoint shrinkage of rotating strokes.",
+          "type": "object",
+          "properties": {
+            "center": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "format": "double"
+              },
+              "maxItems": 2,
+              "minItems": 2
+            },
+            "direction": {
+              "description": "`\"cw\"` or `\"ccw\"`.",
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "circular_arc"
+            },
+            "sweep_deg": {
+              "description": "Optional explicit sweep angle in degrees (required when sweeping > 180 deg or full 360 deg where `P0 == P1`).",
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            }
+          },
+          "required": [
+            "kind",
+            "center",
+            "direction"
+          ]
+        }
+      ]
+    },
+    "TrajectoryFrame": {
+      "description": "Coordinate frame in which HOI trajectory controls are authored.",
+      "oneOf": [
+        {
+          "description": "Absolute font-unit coordinates `[x, y]`.",
+          "type": "string",
+          "const": "world"
+        },
+        {
+          "description": "Relative to the chord `P0 -> P1`: `[along_fraction, perpendicular_units]`.\nLosslessly interconvertible with Glyphs 4 `nodeAttr.hoi` and scales across orthogonal axes.",
+          "type": "string",
+          "const": "chord"
+        }
+      ]
+    },
+    "TrajectoryTiming": {
+      "description": "Temporal progression / easing `s(t)` along a trajectory span.",
+      "anyOf": [
+        {
+          "description": "Named preset: `\"linear\"`, `\"ease_in\"`, `\"ease_out\"`, `\"ease_in_out\"`.",
+          "type": "null"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "description": "1D cubic timing curve `(0,0) -> p1 -> p2 -> (1,1)` evaluated by Newton-Raphson.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string"
+            },
+            "p1": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "format": "double"
+              },
+              "maxItems": 2,
+              "minItems": 2
+            },
+            "p2": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "format": "double"
+              },
+              "maxItems": 2,
+              "minItems": 2
+            }
+          },
+          "required": [
+            "kind",
+            "p1",
+            "p2"
+          ]
+        }
+      ]
+    },
+    "VarcComponent": {
+      "description": "Decomposed OpenType `VARC` component placement.",
+      "type": "object",
+      "properties": {
+        "affine": {
+          "description": "Optional raw 2x3 UFO affine matrix `[xx, xy, yx, yy, dx, dy]` for lossless legacy import.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 6,
+          "minItems": 6
+        },
+        "base": {
+          "type": "string"
+        },
+        "center": {
+          "type": "array",
+          "default": [
+            0.0,
+            0.0
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "glyf_flags": {
+          "description": "Optional TrueType `glyf` composite flags preserved for 0-drift dormant font rebuilds\n(`\"use_my_metrics\"`, `\"round_xy_to_grid\"`, `\"overlap_compound\"`, `\"unscaled_component_offset\"`).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "id": {
+          "type": "string"
+        },
+        "location": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "rotate": {
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "scale": {
+          "type": "array",
+          "default": [
+            1.0,
+            1.0
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "skew": {
+          "type": "array",
+          "default": [
+            0.0,
+            0.0
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "translate": {
+          "type": "array",
+          "default": [
+            0.0,
+            0.0
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        }
+      },
+      "required": [
+        "id",
+        "base"
       ]
     }
   }

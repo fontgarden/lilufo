@@ -13,7 +13,9 @@ import json
 import math
 import re
 import subprocess
+import sys
 import tempfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
@@ -245,8 +247,47 @@ def extract_sample_contour_rows(
     return rows
 
 
+def clean_exact_scalar(v: float) -> int | float:
+    """Preserve exact IEEE-754 float precision for affine scale/rotation entries (F2Dot14/f32)."""
+    f = float(v)
+    if f == 0.0:
+        return 0
+    if abs(f - round(f)) < 1e-12:
+        return int(round(f))
+    return f
+
+
+def json_safe(obj: Any) -> Any:
+    """Convert plistlib objects (bytes, datetime, tuples) cleanly into JSON-serializable values."""
+    if obj is None or isinstance(obj, (bool, int, float, str)):
+        return obj
+    if isinstance(obj, bytes):
+        return obj.hex()
+    if isinstance(obj, (list, tuple)):
+        return [json_safe(x) for x in obj]
+    if isinstance(obj, dict):
+        return {str(k): json_safe(v) for k, v in obj.items()}
+    return str(obj)
+
+
+def parse_raw_axis_hidden(ds_path: Path) -> dict[str, bool]:
+    """Read raw XML `<axis hidden="...">` attributes directly so DS 4.1 `hidden="0"` is False."""
+    out: dict[str, bool] = {}
+    try:
+        tree = ET.parse(ds_path)
+        for ax_el in tree.getroot().findall("./axes/axis"):
+            tag = ax_el.attrib.get("tag")
+            raw = ax_el.attrib.get("hidden")
+            if tag is not None and raw is not None:
+                out[tag] = raw.strip().lower() in ("1", "true", "yes")
+    except Exception:
+        pass
+    return out
+
+
 def component_to_lilufo(idx: int, base: str, tr: tuple[float, ...]) -> dict[str, Any]:
-    xx, xy, yx, yy, dx, dy = [clean_num(x) for x in tr]
+    xx, xy, yx, yy = [clean_exact_scalar(x) for x in tr[:4]]
+    dx, dy = clean_num(tr[4]), clean_num(tr[5])
     comp: dict[str, Any] = {
         "id": f"c{idx}",
         "base": base,
@@ -368,9 +409,15 @@ def extract_hinting(info: Any) -> dict[str, Any] | None:
     return hint or None
 
 
-def import_designspace(ds_path: Path) -> dict[str, Any]:
+def import_designspace(
+    ds_path: Path,
+    *,
+    allow_lossy: bool = False,
+) -> tuple[dict[str, Any], dict[str, Any]]:
     ds = DesignSpaceDocument.fromfile(ds_path)
     root = ds_path.parent
+    raw_hidden = parse_raw_axis_hidden(ds_path)
+    loss_entries: list[dict[str, Any]] = []
 
     default_source = ds.findDefault()
     if default_source is None:
@@ -384,16 +431,29 @@ def import_designspace(ds_path: Path) -> dict[str, Any]:
     features_text = default_reader.readFeatures()
 
     # 1. Axes, bookmarks, instances.
-    axis_name_to_tag = {a.name: a.tag for a in ds.axes}
     axis_maps = {a.name: list(a.map) for a in ds.axes}
 
     lilufo_axes = []
     for a in ds.axes:
+        if a.tag in raw_hidden:
+            hidden_flag = raw_hidden[a.tag]
+            if bool(getattr(a, "hidden", False)) != hidden_flag:
+                loss_entries.append(
+                    {
+                        "source_path": f"{ds_path.name}#axes/{a.tag}@hidden",
+                        "destination": f"axes.json#axes[{a.tag}].hidden",
+                        "disposition": "corrected_legacy_ds_boolean",
+                        "build_consequence": "none",
+                        "detail": f"DesignSpace XML hidden attribute resolved to {hidden_flag}",
+                    }
+                )
+        else:
+            hidden_flag = bool(getattr(a, "hidden", False))
         ax_obj: dict[str, Any] = {
             "tag": a.tag,
             "name": a.name,
             "kind": "continuous",
-            "hidden": bool(getattr(a, "hidden", False)),
+            "hidden": hidden_flag,
             "min": clean_num(a.minimum),
             "default": clean_num(a.default),
             "max": clean_num(a.maximum),
@@ -442,16 +502,41 @@ def import_designspace(ds_path: Path) -> dict[str, Any]:
     ver_minor = int(getattr(info, "versionMinor", 0))
 
     copyright_text = getattr(info, "copyright", None)
-    license_obj: dict[str, Any] = {"spdx": "OFL-1.1", "reserved_names": []}
+    lic_text = getattr(info, "openTypeNameLicense", None)
+    lic_url = getattr(info, "openTypeNameLicenseURL", None)
+    lic_blob = f"{lic_text or ''} {lic_url or ''}".lower()
+    if "ofl" in lic_blob or "open font license" in lic_blob:
+        spdx_id = "OFL-1.1"
+    elif "apache" in lic_blob:
+        spdx_id = "Apache-2.0"
+    else:
+        spdx_id = "UNSPECIFIED"
+        loss_entries.append(
+            {
+                "source_path": f"{default_source.filename}/fontinfo.plist#openTypeNameLicense",
+                "destination": "font.json#license.spdx",
+                "disposition": "unresolved_license_identifier",
+                "build_consequence": "none",
+                "detail": "source fontinfo did not identify an SPDX license; marked UNSPECIFIED",
+            }
+        )
+    license_obj: dict[str, Any] = {"spdx": spdx_id, "reserved_names": []}
     if copyright_text:
-        license_obj["copyright"] = copyright_text
+        license_obj["copyright"] = str(copyright_text)
+    if lic_text:
+        license_obj["text"] = str(lic_text)
+    if lic_url:
+        license_obj["url"] = str(lic_url)
 
     names_obj: dict[str, str] = {}
     for ufo_k, lil_k in [
+        ("trademark", "trademark"),
         ("openTypeNameDesigner", "designer"),
         ("openTypeNameDesignerURL", "designer_url"),
         ("openTypeNameManufacturer", "manufacturer"),
         ("openTypeNameManufacturerURL", "manufacturer_url"),
+        ("openTypeNameDescription", "description"),
+        ("openTypeNameSampleText", "sample_text"),
     ]:
         val = getattr(info, ufo_k, None)
         if val:
@@ -472,7 +557,7 @@ def import_designspace(ds_path: Path) -> dict[str, Any]:
             "outline_format": "glyf_quad",
             "varc_mode": "flatten",
             "hoi_compile": "dual",
-            "hoi_max_error_units": 0.5,
+            "hoi_max_error_units": 0.25,
             "max_component_depth": 1,
             "autohint": False,
         },
@@ -488,11 +573,55 @@ def import_designspace(ds_path: Path) -> dict[str, Any]:
     if "public.glyphOrder" in lib:
         font_obj["glyph_order"] = list(lib["public.glyphOrder"])
 
-    # Quarantine non-compiling ufo2ft filter notes if present.
+    # Import DesignSpace 5 STAT axis labels when present.
+    stat_design_axes = []
+    stat_axis_values = []
+    for ord_idx, a in enumerate(ds.axes):
+        if getattr(a, "axisLabels", None):
+            stat_design_axes.append({"tag": a.tag, "name": a.name, "ordering": ord_idx})
+            for lbl in a.axisLabels:
+                av: dict[str, Any] = {"axis": a.tag, "name": lbl.name}
+                if lbl.userValue is not None:
+                    av["value"] = clean_num(lbl.userValue)
+                if lbl.userMinimum is not None:
+                    av["range_min"] = clean_num(lbl.userMinimum)
+                if lbl.userMaximum is not None:
+                    av["range_max"] = clean_num(lbl.userMaximum)
+                if lbl.linkedUserValue is not None:
+                    av["linked_value"] = clean_num(lbl.linkedUserValue)
+                if getattr(lbl, "elidable", False):
+                    av["elidable"] = True
+                if getattr(lbl, "olderSibling", False):
+                    av["older_sibling"] = True
+                stat_axis_values.append(av)
+    if stat_axis_values:
+        font_obj["stat"] = {
+            "design_axes": stat_design_axes,
+            "axis_values": stat_axis_values,
+        }
+
+    # Archive ALL unmapped vendor lib keys into quarantined `migrated_vendor_data`.
+    mapped_lib_keys = {
+        "public.glyphOrder",
+        "public.openTypeMeta",
+        "public.postscriptNames",
+        "public.openTypeCategories",
+        "public.skipExportGlyphs",
+        "public.unicodeVariationSequences",
+    }
     migrated: dict[str, Any] = {}
-    for k in ("com.github.googlei18n.ufo2ft.filters", "com.github.googlei18n.ufo2ft.featureWriters"):
-        if k in lib:
-            migrated[k] = lib[k]
+    for k, v in sorted(lib.items()):
+        if k not in mapped_lib_keys:
+            migrated[k] = json_safe(v)
+            loss_entries.append(
+                {
+                    "source_path": f"{default_source.filename}/lib.plist#{k}",
+                    "destination": f"font.json#migrated_vendor_data.{k}",
+                    "disposition": "archived_non_compiling",
+                    "build_consequence": "non_compiling_archive",
+                    "detail": "preserved verbatim in migrated_vendor_data",
+                }
+            )
     if migrated:
         font_obj["migrated_vendor_data"] = migrated
 
@@ -551,9 +680,16 @@ def import_designspace(ds_path: Path) -> dict[str, Any]:
     if hinting:
         style_obj["hinting"] = hinting
 
-    # 3. Read all UFO masters and build metric_samples + unified kerning + glyphs.
+    # 3. Read all UFO masters (honoring per-source `layerName` when present).
     readers = {bname: UFOReader(root / src.filename) for src, bname in source_bookmarks}
-    glyph_sets = {bname: r.getGlyphSet() for bname, r in readers.items()}
+    glyph_sets = {
+        bname: (
+            readers[bname].getGlyphSet(layerName=src.layerName)
+            if getattr(src, "layerName", None)
+            else readers[bname].getGlyphSet()
+        )
+        for src, bname in source_bookmarks
+    }
 
     # Capture per-master MVAR metric samples when vertical metrics vary across masters.
     metric_samples: list[dict[str, Any]] = []
@@ -586,7 +722,9 @@ def import_designspace(ds_path: Path) -> dict[str, Any]:
     if metric_samples:
         style_obj["metric_samples"] = metric_samples
 
-    # Kerning: merge groups and all master kerning pairs keyed by `@bookmark`.
+    # Kerning (C1 fix): resolve exact UFO 3 4-level fallback `(g1,g2) -> (g1,@G2) -> (@G1,g2) -> (@G1,@G2) -> 0`
+    # across EVERY source master so absent master pairs evaluate to their exact UFO effective value
+    # (never leaking another master's kerning into an unkerned master) and explicit 0 exceptions survive.
     groups_raw = default_reader.readGroups()
     groups_first: dict[str, list[str]] = {}
     groups_second: dict[str, list[str]] = {}
@@ -603,12 +741,79 @@ def import_designspace(ds_path: Path) -> dict[str, Any]:
             return "@" + side.removeprefix("public.kern2.")
         return side
 
-    pair_values: dict[tuple[str, str], dict[str, int | float]] = {}
+    kern_by_master: dict[str, dict[tuple[str, str], int | float]] = {}
+    g1_by_master: dict[str, dict[str, str]] = {}
+    g2_by_master: dict[str, dict[str, str]] = {}
+    all_pairs: set[tuple[str, str]] = set()
+
+    def build_group_lookup(raw_groups: dict[str, list[str]]) -> tuple[dict[str, str], dict[str, str]]:
+        m1: dict[str, str] = {}
+        m2: dict[str, str] = {}
+        for gn, members in raw_groups.items():
+            if gn.startswith("public.kern1."):
+                tag = "@" + gn.removeprefix("public.kern1.")
+                for member in members:
+                    m1[member] = tag
+            elif gn.startswith("public.kern2."):
+                tag = "@" + gn.removeprefix("public.kern2.")
+                for member in members:
+                    m2[member] = tag
+        return m1, m2
+
+    def_g1, def_g2 = build_group_lookup(groups_raw)
     for _, bname in source_bookmarks:
-        kern = readers[bname].readKerning()
-        for (left, right), val in kern.items():
-            key = (normalize_kern_side(left), normalize_kern_side(right))
-            pair_values.setdefault(key, {})[f"@{bname}"] = clean_num(val)
+        raw_k = readers[bname].readKerning()
+        norm_k = {
+            (normalize_kern_side(left), normalize_kern_side(right)): clean_num(val)
+            for (left, right), val in raw_k.items()
+        }
+        kern_by_master[bname] = norm_k
+        all_pairs.update(norm_k.keys())
+        m_groups = readers[bname].readGroups()
+        if m_groups:
+            g1_by_master[bname], g2_by_master[bname] = build_group_lookup(m_groups)
+        else:
+            g1_by_master[bname], g2_by_master[bname] = def_g1, def_g2
+
+    def resolve_master_kern(bname: str, left: str, right: str) -> int | float:
+        mk = kern_by_master[bname]
+        if (left, right) in mk:
+            return mk[(left, right)]
+        l_is_grp = left.startswith("@")
+        r_is_grp = right.startswith("@")
+        if not l_is_grp and not r_is_grp:
+            g1 = g1_by_master[bname].get(left)
+            g2 = g2_by_master[bname].get(right)
+            if g2 and (left, g2) in mk:
+                return mk[(left, g2)]
+            if g1 and (g1, right) in mk:
+                return mk[(g1, right)]
+            if g1 and g2 and (g1, g2) in mk:
+                return mk[(g1, g2)]
+            return 0
+        if not l_is_grp and r_is_grp:
+            g1 = g1_by_master[bname].get(left)
+            if g1 and (g1, right) in mk:
+                return mk[(g1, right)]
+            return 0
+        if l_is_grp and not r_is_grp:
+            g2 = g2_by_master[bname].get(right)
+            if g2 and (left, g2) in mk:
+                return mk[(left, g2)]
+            return 0
+        return 0
+
+    pair_values: dict[tuple[str, str], dict[str, int | float]] = {}
+    for pair_key in sorted(all_pairs):
+        left, right = pair_key
+        resolved_map = {
+            f"@{bname}": resolve_master_kern(bname, left, right)
+            for _, bname in source_bookmarks
+        }
+        # Preserve pair whenever non-zero anywhere OR explicitly authored as a glyph exception.
+        is_exception = not (left.startswith("@") and right.startswith("@"))
+        if is_exception or any(v != 0 for v in resolved_map.values()):
+            pair_values[pair_key] = resolved_map
 
     kerning_doc: dict[str, Any] = {}
     if groups_first or groups_second or pair_values:
@@ -717,16 +922,49 @@ def import_designspace(ds_path: Path) -> dict[str, Any]:
                 component_to_lilufo(idx, base, tr)
                 for idx, (base, tr) in enumerate(s_raw["components"])
             ]
-            diff_comps = {
-                c["id"]: c
-                for c, orig_c in zip(s_comps, origin_components)
-                if c != orig_c
-            }
-            if diff_comps:
-                sample_obj["components"] = diff_comps
-                changed = True
+            if [c["base"] for c in s_comps] != [c["base"] for c in origin_components]:
+                msg = (
+                    f"glyph {gname!r} master {bname!r}: component base mismatch "
+                    f"({[c['base'] for c in s_comps]} vs {[c['base'] for c in origin_components]})"
+                )
+                loss_entries.append(
+                    {
+                        "source_path": f"{bname}/{gname}.glif#components",
+                        "destination": f"glyphs/{gname}#samples.{bname}.components",
+                        "disposition": "incompatible_components",
+                        "build_consequence": "build_affecting_loss",
+                        "detail": msg,
+                    }
+                )
+                if not allow_lossy:
+                    raise ValueError(msg)
+            else:
+                diff_comps = {
+                    c["id"]: c
+                    for c, orig_c in zip(s_comps, origin_components)
+                    if c != orig_c
+                }
+                if diff_comps:
+                    sample_obj["components"] = diff_comps
+                    changed = True
 
-            if len(s_raw["contours"]) == len(contour_schemas) and contour_schemas:
+            if len(s_raw["contours"]) != len(contour_schemas):
+                msg = (
+                    f"glyph {gname!r} master {bname!r}: contour count mismatch "
+                    f"({len(s_raw['contours'])} vs {len(contour_schemas)})"
+                )
+                loss_entries.append(
+                    {
+                        "source_path": f"{bname}/{gname}.glif#contours",
+                        "destination": f"glyphs/{gname}#samples.{bname}.contours",
+                        "disposition": "incompatible_topology",
+                        "build_consequence": "build_affecting_loss",
+                        "detail": msg,
+                    }
+                )
+                if not allow_lossy:
+                    raise ValueError(msg)
+            elif contour_schemas:
                 s_contours: dict[str, Any] = {}
                 any_contour_changed = False
                 for (cid, schema), c_pts in zip(contour_schemas, s_raw["contours"]):
@@ -805,7 +1043,16 @@ def import_designspace(ds_path: Path) -> dict[str, Any]:
             fea_doc["includes"] = fea_includes
         doc["features"] = fea_doc
 
-    return doc
+    loss_report = {
+        "source": str(ds_path),
+        "glyph_count": len(glyphs_out),
+        "master_count": len(source_bookmarks),
+        "build_affecting_loss_count": sum(
+            1 for e in loss_entries if e["build_consequence"] == "build_affecting_loss"
+        ),
+        "entries": loss_entries,
+    }
+    return doc, loss_report
 
 
 def main() -> None:
@@ -813,9 +1060,14 @@ def main() -> None:
     ap.add_argument("designspace", type=Path)
     ap.add_argument("-o", "--out", type=Path, required=True)
     ap.add_argument("--lilufo-bin", type=Path, default=None)
+    ap.add_argument("--loss-report", type=Path, default=None)
+    ap.add_argument("--allow-lossy", action="store_true")
     args = ap.parse_args()
 
-    doc = import_designspace(args.designspace)
+    doc, loss_report = import_designspace(args.designspace, allow_lossy=args.allow_lossy)
+    if args.loss_report:
+        args.loss_report.parent.mkdir(parents=True, exist_ok=True)
+        args.loss_report.write_text(json.dumps(loss_report, indent=2) + "\n", encoding="utf-8")
 
     if args.out.suffix == ".json":
         args.out.parent.mkdir(parents=True, exist_ok=True)

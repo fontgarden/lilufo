@@ -98,10 +98,11 @@ pub fn shard_for_glyph(name: &str, glyph: &Glyph, policy: ShardingPolicy) -> Str
             0xE000..=0xF8FF => format!("pua-u{:04x}", cp & !0xFF),
             0x1F000..=0x1FFFF => "symbols-supp".to_owned(),
             0xF0000..=0x10FFFF => format!("pua-u{:05x}", cp & !0xFF),
-            _ => glyph
-                .script
-                .as_deref()
-                .map_or_else(|| "other".to_owned(), sanitize_shard),
+            _ => match glyph.script.as_deref() {
+                Some("latn") => "latn-ext".to_owned(),
+                Some(other) => sanitize_shard(other),
+                None => "other".to_owned(),
+            },
         };
     }
 
@@ -704,7 +705,11 @@ fn style_from_stream(
         } else if k.starts_with(&glyph_prefix) && k.ends_with(".json") {
             let shard: GlyphShardFile =
                 serde_json::from_value(v.clone()).map_err(|e| e.to_string())?;
-            glyphs.extend(shard.glyphs);
+            for (gname, g) in shard.glyphs {
+                if glyphs.insert(gname.clone(), g).is_some() {
+                    return Err(format!("duplicate glyph {gname:?} across shards in stream"));
+                }
+            }
         } else if k.starts_with(&proposal_prefix) && k.ends_with(".json") {
             let pf: ProposalFile = serde_json::from_value(v.clone()).map_err(|e| e.to_string())?;
             staged_proposals.push(pf);
@@ -742,7 +747,14 @@ fn load_style_dir(dir: &Path) -> Result<StyleDocument, String> {
     if glyphs_dir.is_dir() {
         for entry in sorted_json_files(&glyphs_dir)? {
             let shard: GlyphShardFile = read_json(&entry)?;
-            glyphs.extend(shard.glyphs);
+            for (gname, g) in shard.glyphs {
+                if glyphs.insert(gname.clone(), g).is_some() {
+                    return Err(format!(
+                        "duplicate glyph {gname:?} across shards ({})",
+                        entry.display()
+                    ));
+                }
+            }
         }
     }
     let proposals_dir = dir.join("proposals");
@@ -766,15 +778,22 @@ fn save_style_dir(
     style_doc: &StyleDocument,
     policy: ShardingPolicy,
 ) -> Result<(), String> {
+    use std::collections::BTreeSet;
     fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     write_canonical_json(&dir.join("style.json"), &style_doc.style)?;
+
+    let kern_dir = dir.join("kerning");
+    let mut written_kern: BTreeSet<String> = BTreeSet::new();
     if !style_doc.kerning.is_empty() {
-        let kern_dir = dir.join("kerning");
         fs::create_dir_all(&kern_dir).map_err(|e| format!("{}: {e}", kern_dir.display()))?;
         for (name, table) in &style_doc.kerning {
-            write_canonical_json(&kern_dir.join(format!("{name}.json")), table)?;
+            let fname = format!("{name}.json");
+            write_canonical_json(&kern_dir.join(&fname), table)?;
+            written_kern.insert(fname);
         }
     }
+    remove_stale_json_files(&kern_dir, &written_kern)?;
+
     let glyphs_dir = dir.join("glyphs");
     fs::create_dir_all(&glyphs_dir).map_err(|e| format!("{}: {e}", glyphs_dir.display()))?;
     let mut shards: BTreeMap<String, BTreeMap<String, Glyph>> = BTreeMap::new();
@@ -800,18 +819,48 @@ fn save_style_dir(
             .or_default()
             .insert(name.clone(), clean_glyph);
     }
+    let mut written_shards: BTreeSet<String> = BTreeSet::new();
     for (shard, shard_glyphs) in shards {
+        let fname = format!("{shard}.json");
         let file = GlyphShardFile {
             format_shard: "glyphs".to_owned(),
             glyphs: shard_glyphs,
         };
-        write_canonical_json(&glyphs_dir.join(format!("{shard}.json")), &file)?;
+        write_canonical_json(&glyphs_dir.join(&fname), &file)?;
+        written_shards.insert(fname);
     }
+    remove_stale_json_files(&glyphs_dir, &written_shards)?;
+
+    let prop_dir = dir.join("proposals");
+    let mut written_props: BTreeSet<String> = BTreeSet::new();
     if !staged_proposals.is_empty() {
-        let prop_dir = dir.join("proposals");
         fs::create_dir_all(&prop_dir).map_err(|e| format!("{}: {e}", prop_dir.display()))?;
         for (fname, pf) in staged_proposals {
-            write_canonical_json(&prop_dir.join(fname), &pf)?;
+            write_canonical_json(&prop_dir.join(&fname), &pf)?;
+            written_props.insert(fname);
+        }
+    }
+    remove_stale_json_files(&prop_dir, &written_props)?;
+    Ok(())
+}
+
+/// Remove stale managed `.json` files left behind in a previous `split` / `fmt` write (H8 fix).
+fn remove_stale_json_files(
+    dir: &Path,
+    keep: &std::collections::BTreeSet<String>,
+) -> Result<(), String> {
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    for entry in sorted_json_files(dir)? {
+        let fname = entry
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        if !keep.contains(&fname) {
+            fs::remove_file(&entry)
+                .map_err(|e| format!("removing stale {}: {e}", entry.display()))?;
         }
     }
     Ok(())

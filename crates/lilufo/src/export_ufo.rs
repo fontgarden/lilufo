@@ -10,8 +10,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::evaluate::{
-    EvaluatedGlyph, collect_target_positions, evaluate_glyph, evaluate_kerning,
-    missing_orthogonal_brackets, normalize_location,
+    EvaluatedGlyph, NormalizedLoc, collect_target_positions, compute_master_supports,
+    enforce_trajectory_joins, evaluate_glyph, evaluate_glyph_at_effective, evaluate_kerning,
+    missing_orthogonal_brackets, normalize_location, support_scalar,
 };
 use crate::model::axes::tent_scalar;
 use crate::model::hoi::{
@@ -21,14 +22,14 @@ use crate::model::hoi::{
 };
 use crate::model::{
     AxesDocument, Axis, AxisKind, Contour, ContourRole, CoordMap, Document, Glyph, HoiCompileMode,
-    KerningDirection, KerningTable, SampleInterpolation, Segment, SmoothKind, StyleInfo,
-    VarcComponent, Winding,
+    KerningDirection, KerningTable, SampleInterpolation, Segment, SmoothKind, StatTable, StyleInfo,
+    StyleMetricSample, VarcComponent, Winding,
 };
 
 /// One hidden-axis polynomial HOI span lowered into OpenType `avar` v2 + 3-master `gvar`.
 #[derive(Clone, Debug)]
 struct Avar2HoiSpan {
-    span_key: (String, i64, i64),
+    span_key: (String, i64, i64, String),
     axis_tag: String,
     a0: f64,
     a1: f64,
@@ -47,7 +48,7 @@ struct Avar2HoiSpan {
 /// Optional polynomial master override for one of the 3 hidden-axis HOI masters (`degree 1, 2, or 3`).
 #[derive(Clone, Debug)]
 struct PolyMasterOverride {
-    span_key: (String, i64, i64),
+    span_key: (String, i64, i64, String),
     /// Orthogonal slice user coordinates (with `span.axis_tag` pinned to `default`).
     orth_loc: CoordMap,
     /// Matches `Avar2HoiSpan::reversed`.
@@ -121,7 +122,7 @@ fn export_designspace_inner(
         other => other,
     };
     let entries = doc.style_entries();
-    let (resolved_style_key, style_info, kerning_map, glyphs) = match style_name {
+    let (_resolved_style_key, style_info, kerning_map, glyphs) = match style_name {
         Some(want) => entries
             .into_iter()
             .find(|(k, _, _, _)| *k == want)
@@ -156,12 +157,16 @@ fn export_designspace_inner(
     push_loc("Default".to_owned(), default_loc.clone(), None);
 
     let mut full_sample_locs: Vec<CoordMap> = vec![default_loc.clone()];
-    for glyph in glyphs.values() {
-        for sample in &glyph.samples {
+    let collect_sample =
+        |sample: &crate::model::Sample,
+         full_sample_locs: &mut Vec<CoordMap>,
+         push_loc: &mut dyn FnMut(String, CoordMap, Option<PolyMasterOverride>) -> bool|
+         -> Result<(), String> {
             let loc = sample.at.resolve(axes)?;
             let is_sparse_only = sample.deltas.is_some()
                 && sample.contours.is_empty()
                 && sample.width.is_none()
+                && sample.v_advance.is_none()
                 && sample.anchors.is_empty()
                 && sample.components.is_empty();
             if !is_sparse_only {
@@ -170,11 +175,85 @@ fn export_designspace_inner(
                     .iter()
                     .any(|x| coord_key(x) == coord_key(&filled))
                 {
-                    full_sample_locs.push(filled.clone());
+                    full_sample_locs.push(filled);
                 }
             }
-            push_loc(sample.id.clone(), loc, None);
+            push_loc(sample.id.clone(), loc.clone(), None);
+
+            // C5 fix: emit explicit `support` boundary anchor locations so `VariationModel` clips
+            // sparse tents at the exact authored `[min, peak, max]` edges instead of expanding to `default`.
+            if !sample.support.is_empty() {
+                let filled_peak = fill_defaults(axes, &loc);
+                let mut per_axis_edges: Vec<(String, Vec<f64>)> = Vec::new();
+                for (tag, &[smin, speak, smax]) in &sample.support {
+                    let (ax_min, ax_def, ax_max) = axes
+                        .and_then(|a| a.axis(tag))
+                        .map_or((smin.min(speak), speak, smax.max(speak)), |a| {
+                            (a.min, a.default, a.max)
+                        });
+                    let mut edges = vec![speak.clamp(ax_min, ax_max)];
+                    for bound in [smin, smax] {
+                        let b = bound.clamp(ax_min, ax_max);
+                        if (b - speak).abs() > 1e-4
+                            && (b - ax_def).abs() > 1e-4
+                            && !edges.iter().any(|e| (*e - b).abs() < 1e-4)
+                        {
+                            edges.push(b);
+                        }
+                    }
+                    per_axis_edges.push((tag.clone(), edges));
+                }
+                // Emit boundary edge combinations along the support axes (bounded by active support axes).
+                let mut combos: Vec<CoordMap> = vec![filled_peak.clone()];
+                for (tag, edges) in &per_axis_edges {
+                    let mut next = Vec::new();
+                    for base in &combos {
+                        for &v in edges {
+                            let mut c = base.clone();
+                            c.insert(tag.clone(), v);
+                            next.push(c);
+                        }
+                    }
+                    combos = next;
+                    if combos.len() > 64 {
+                        combos.truncate(64);
+                    }
+                }
+                for (eidx, edge_loc) in combos.into_iter().enumerate() {
+                    if coord_key(&edge_loc) != coord_key(&filled_peak) {
+                        push_loc(format!("{}_edge{eidx}", sample.id), edge_loc.clone(), None);
+                        // Also ensure on-axis default projection exists for interior boundary edges.
+                        for (tag, _) in &per_axis_edges {
+                            if let Some(&ev) = edge_loc.get(tag)
+                                && let Some(ax) = axes.and_then(|a| a.axis(tag))
+                                && (ev - ax.default).abs() > 1e-4
+                            {
+                                let mut proj = default_loc.clone();
+                                proj.insert(tag.clone(), ev);
+                                push_loc(format!("{}_proj_{tag}_{eidx}", sample.id), proj, None);
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
+        };
+
+    for glyph in glyphs.values() {
+        for sample in &glyph.samples {
+            collect_sample(sample, &mut full_sample_locs, &mut push_loc)?;
         }
+        // H7 fix: also collect variant-only samples into master locations.
+        for variant in &glyph.variants {
+            for sample in &variant.samples {
+                collect_sample(sample, &mut full_sample_locs, &mut push_loc)?;
+            }
+        }
+    }
+    // H7 fix: also collect metric-only sample locations.
+    for (midx, ms) in style_info.metric_samples.iter().enumerate() {
+        let loc = ms.at.resolve(axes)?;
+        push_loc(format!("MetricSample{midx}"), loc, None);
     }
 
     // Automatically add missing orthogonal axis-default supports (e.g., normal-width Bold/Black).
@@ -183,22 +262,38 @@ fn export_designspace_inner(
         push_loc(format!("AutoSupport{idx}"), u_loc, None);
     }
 
-    // Analytically collect HOI trajectory spans.
+    // Snapshot orthogonal full-master slices BEFORE HOI dispatch so CircularArc sweep checks and
+    // cross-axis polynomial/sampled peaks see every orthogonal pole.
+    let mut full_slices_snapshot = full_sample_locs.clone();
+    for (u_loc, _, _, _) in missing_orthogonal_brackets(axes, &default_loc, &full_sample_locs) {
+        full_slices_snapshot.push(u_loc);
+    }
+
+    // Analytically collect HOI trajectory spans (spec §9.3 default tolerance = 0.25 font units).
     let max_err = doc
         .font
         .compile_policy
         .as_ref()
         .and_then(|p| p.hoi_max_error_units)
-        .unwrap_or(0.5);
+        .unwrap_or(0.25);
     let mut hoi_peak_count = 0usize;
     let mut avar2_spans: Vec<Avar2HoiSpan> = Vec::new();
-    let mut avar2_span_seen: BTreeSet<(String, i64, i64)> = BTreeSet::new();
+    let mut avar2_span_seen: BTreeSet<(String, i64, i64, String)> = BTreeSet::new();
+    let mut used_axis_tags: BTreeSet<String> = axes
+        .map(|a| a.axes.iter().map(|ax| ax.tag.clone()).collect())
+        .unwrap_or_default();
 
     // Group sampled_gvar trajectories by `(axis, a0, a1)` and find worst-case required segments.
     let mut span_segments: BTreeMap<(String, i64, i64), (f64, f64, usize)> = BTreeMap::new();
     if bake_hoi {
+        let mut next_hidden_idx = 0usize;
         for glyph in glyphs.values() {
-            for traj in &glyph.trajectories {
+            // Collect trajectories from base glyph AND any topological variants.
+            let mut all_trajs: Vec<&crate::model::Trajectory> = glyph.trajectories.iter().collect();
+            for v in &glyph.variants {
+                all_trajs.extend(v.trajectories.iter());
+            }
+            for traj in all_trajs {
                 if traj.suspended.is_some() {
                     continue;
                 }
@@ -209,7 +304,14 @@ fn export_designspace_inner(
                 if (a1 - a0).abs() < 1e-9 {
                     continue;
                 }
-                let key = (
+                let tkey = timing_key(&traj.timing);
+                let poly_key = (
+                    traj.axis.clone(),
+                    (a0 * 1000.0).round() as i64,
+                    (a1 * 1000.0).round() as i64,
+                    tkey,
+                );
+                let sample_key = (
                     traj.axis.clone(),
                     (a0 * 1000.0).round() as i64,
                     (a1 * 1000.0).round() as i64,
@@ -222,35 +324,105 @@ fn export_designspace_inner(
                 let reversed = hi <= ax_default + 1e-4;
                 let needs_orth = !traj.support.is_empty()
                     || traj.frame == TrajectoryFrame::Chord
+                    || traj.frame == TrajectoryFrame::World
                     || matches!(traj.curve, TrajectoryCurve::CircularArc { .. });
+
+                // C4 & H2 fix: resolve actual CircularArc sweep across ALL targets & orthogonal slices
+                // BEFORE choosing avar2_polynomial; also route ProportionalChord to sampled_gvar.
+                let arc_ok_for_poly = match &traj.curve {
+                    TrajectoryCurve::CircularArc {
+                        center,
+                        direction,
+                        sweep_deg,
+                    } => {
+                        let cw = direction == "cw";
+                        let mut max_sweep = sweep_deg.map_or(0.0_f64, |d| d.abs().to_radians());
+                        if max_sweep <= std::f64::consts::FRAC_PI_2 + 1e-4 {
+                            let mut check_slices: Vec<CoordMap> = vec![default_loc.clone()];
+                            for loc in &full_slices_snapshot {
+                                let mut s = fill_defaults(axes, loc);
+                                s.insert(traj.axis.clone(), ax_default);
+                                if !check_slices.iter().any(|x| coord_key(x) == coord_key(&s)) {
+                                    check_slices.push(s);
+                                }
+                            }
+                            for orth in &check_slices {
+                                let mut loc0 = orth.clone();
+                                loc0.insert(traj.axis.clone(), a0);
+                                let mut loc1 = orth.clone();
+                                loc1.insert(traj.axis.clone(), a1);
+                                let e0 = evaluate_glyph_at_effective(glyph, axes, &loc0, false)?;
+                                let e1 = evaluate_glyph_at_effective(glyph, axes, &loc1, false)?;
+                                for contour in &glyph.origin.contours {
+                                    let (Some(r0), Some(r1)) = (
+                                        e0.contour_rows.get(&contour.id),
+                                        e1.contour_rows.get(&contour.id),
+                                    ) else {
+                                        continue;
+                                    };
+                                    for seg in &contour.segments {
+                                        let Some(k) = seg.sample_key() else {
+                                            continue;
+                                        };
+                                        let addr = format!("{}.{k}", contour.id);
+                                        if !traj.targets.iter().any(|pat| {
+                                            pat.strip_suffix('*')
+                                                .map_or(addr == *pat, |pref| addr.starts_with(pref))
+                                        }) {
+                                            continue;
+                                        }
+                                        if let (Some(pts0), Some(pts1)) = (r0.get(k), r1.get(k)) {
+                                            for (&p0, &p1) in pts0.iter().zip(pts1) {
+                                                let sw = circular_arc_sweep(
+                                                    p0, p1, *center, cw, *sweep_deg,
+                                                )
+                                                .abs();
+                                                max_sweep = max_sweep.max(sw);
+                                            }
+                                        }
+                                    }
+                                }
+                                let m0 = collect_target_positions(&glyph.origin.contours, &e0);
+                                let m1 = collect_target_positions(&glyph.origin.contours, &e1);
+                                for (addr, &p0) in &m0 {
+                                    if (addr.starts_with("anchor:")
+                                        || addr.starts_with("component:"))
+                                        && traj.targets.iter().any(|pat| {
+                                            pat.strip_suffix('*')
+                                                .map_or(addr == pat, |pref| addr.starts_with(pref))
+                                        })
+                                        && let Some(&p1) = m1.get(addr)
+                                    {
+                                        let sw =
+                                            circular_arc_sweep(p0, p1, *center, cw, *sweep_deg)
+                                                .abs();
+                                        max_sweep = max_sweep.max(sw);
+                                    }
+                                }
+                            }
+                        }
+                        max_sweep <= std::f64::consts::FRAC_PI_2 + 1e-4
+                    }
+                    _ => true,
+                };
+
                 let can_use_avar2_poly = effective_mode == HoiCompileMode::Avar2Polynomial
                     && !crosses_default
-                    && match &traj.curve {
-                        TrajectoryCurve::QuadraticBezier { .. }
-                        | TrajectoryCurve::CubicBezier { .. } => true,
-                        TrajectoryCurve::CircularArc { sweep_deg, .. } => {
-                            sweep_deg.is_none_or(|d| d.abs() <= 90.5)
-                        }
-                    };
+                    && traj.handle_policy != HandlePolicy::ProportionalChord
+                    && arc_ok_for_poly;
                 if can_use_avar2_poly {
-                    if avar2_span_seen.insert(key.clone()) {
+                    if avar2_span_seen.insert(poly_key.clone()) {
+                        let tags = allocate_hidden_tags(&mut next_hidden_idx, &mut used_axis_tags);
                         let idx = avar2_spans.len();
-                        let code = char::from_digit((idx % 36) as u32, 36)
-                            .unwrap_or('x')
-                            .to_ascii_uppercase();
                         avar2_spans.push(Avar2HoiSpan {
-                            span_key: key,
+                            span_key: poly_key,
                             axis_tag: traj.axis.clone(),
                             a0,
                             a1,
                             reversed,
                             needs_orthogonal_slices: needs_orth,
                             timing: traj.timing.clone(),
-                            hidden_tags: [
-                                format!("H{code}A1"),
-                                format!("H{code}A2"),
-                                format!("H{code}A3"),
-                            ],
+                            hidden_tags: tags,
                             hidden_names: [
                                 format!("HOI {idx} Axis 1"),
                                 format!("HOI {idx} Axis 2"),
@@ -258,29 +430,29 @@ fn export_designspace_inner(
                             ],
                         });
                     } else if needs_orth
-                        && let Some(existing) = avar2_spans.iter_mut().find(|s| s.span_key == key)
+                        && let Some(existing) =
+                            avar2_spans.iter_mut().find(|s| s.span_key == poly_key)
                     {
                         existing.needs_orthogonal_slices = true;
                     }
                     continue;
                 }
-                let segs =
-                    estimate_trajectory_segments(doc, resolved_style_key, glyph, traj, max_err)?;
-                let entry = span_segments.entry(key).or_insert((a0, a1, 2));
-                entry.2 = entry.2.max(segs).clamp(2, 16);
+                let segs = estimate_trajectory_segments(axes, glyph, traj, max_err)?;
+                let entry = span_segments.entry(sample_key).or_insert((a0, a1, 2));
+                entry.2 = entry.2.max(segs).clamp(2, 64);
             }
-            // Also emit smooth intermediate peaks for `hoi_pass_through` knot chains.
+            // H3 fix: emit smooth intermediate peaks for `hoi_pass_through` knot chains across
+            // ALL axes & orthogonal slices (not only 1D default-axis samples).
             let mut pt_axes: BTreeMap<String, Vec<f64>> = BTreeMap::new();
             for sample in &glyph.samples {
                 if sample.interpolation == SampleInterpolation::HoiPassThrough
                     && let Ok(loc) = sample.at.resolve(axes)
                 {
                     let norm = normalize_location(axes, &default_loc, &loc);
-                    if norm.len() == 1
-                        && let Some((ax_tag, _)) = norm.iter().next()
-                        && let Some(&u) = loc.get(ax_tag)
-                    {
-                        pt_axes.entry(ax_tag.clone()).or_default().push(u);
+                    for ax_tag in norm.keys() {
+                        if let Some(&u) = loc.get(ax_tag) {
+                            pt_axes.entry(ax_tag.clone()).or_default().push(u);
+                        }
                     }
                 }
             }
@@ -335,12 +507,6 @@ fn export_designspace_inner(
             }
         }
     }
-    // Snapshot orthogonal full-master slices (used by both avar2_polynomial cross-axis regions
-    // and sampled_gvar intermediate peaks).
-    let mut full_slices_snapshot = full_sample_locs.clone();
-    for (u_loc, _, _, _) in missing_orthogonal_brackets(axes, &default_loc, &full_sample_locs) {
-        full_slices_snapshot.push(u_loc);
-    }
 
     // Emit 3 polynomial hidden-axis masters per avar2 HOI span on the default slice, plus
     // cross-axis interaction masters on any non-default orthogonal pole when chord/support varies:
@@ -392,7 +558,8 @@ fn export_designspace_inner(
         }
     }
 
-    // Emit intermediate HOI masters along each sampled_gvar trajectory span at every orthogonal full-master slice.
+    // Emit intermediate HOI masters along each sampled_gvar trajectory span at every orthogonal full-master slice,
+    // including any `axis.map` user-space breakpoints inside `(a0, a1)` (H4 fix).
     for ((axis_tag, _, _), (a0, a1, seg_count)) in span_segments {
         let mut orth_slices: Vec<CoordMap> = Vec::new();
         let mut orth_seen: BTreeSet<Vec<(String, i64)>> = BTreeSet::new();
@@ -409,15 +576,33 @@ fn export_designspace_inner(
         if orth_slices.is_empty() {
             orth_slices.push(default_loc.clone());
         }
+        let mut sample_u_vals: Vec<f64> = Vec::new();
+        for k in 1..seg_count {
+            let t = k as f64 / seg_count as f64;
+            sample_u_vals.push(((a0 + t * (a1 - a0)) * 100.0).round() / 100.0);
+        }
+        let (lo_u, hi_u) = if a0 <= a1 { (a0, a1) } else { (a1, a0) };
+        if let Some(ax) = axes.and_then(|a| a.axis(&axis_tag)) {
+            for &[u_bp, _] in &ax.map {
+                if u_bp > lo_u + 1e-4 && u_bp < hi_u - 1e-4 {
+                    sample_u_vals.push(u_bp);
+                }
+            }
+        }
+        sample_u_vals.sort_by(f64::total_cmp);
+        sample_u_vals.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+
         for slice in orth_slices {
-            for k in 1..seg_count {
-                let t = k as f64 / seg_count as f64;
-                let u_val = a0 + t * (a1 - a0);
+            for (k_idx, u_val) in sample_u_vals.iter().enumerate() {
                 let mut peak = fill_defaults(Some(&export_axes), &slice);
-                peak.insert(axis_tag.clone(), (u_val * 100.0).round() / 100.0);
+                peak.insert(axis_tag.clone(), *u_val);
                 let pkey = coord_key(&peak);
                 if seen_keys.insert(pkey) {
-                    master_locs.push((format!("HOI_{axis_tag}_{k}of{seg_count}"), peak, None));
+                    master_locs.push((
+                        format!("HOI_{axis_tag}_{}of{}", k_idx + 1, sample_u_vals.len() + 1),
+                        peak,
+                        None,
+                    ));
                     hoi_peak_count += 1;
                 }
             }
@@ -531,6 +716,7 @@ fn export_designspace_inner(
     let ds_xml = render_designspace(
         ds_axes,
         family_name,
+        doc.font.stat.as_ref(),
         &ds_sources,
         &avar2_spans,
         &variant_rules,
@@ -552,25 +738,41 @@ fn export_designspace_inner(
     })
 }
 
+fn timing_key(timing: &TrajectoryTiming) -> String {
+    serde_json::to_string(timing).unwrap_or_else(|_| "linear".to_owned())
+}
+
+fn allocate_hidden_tags(counter: &mut usize, used: &mut BTreeSet<String>) -> [String; 3] {
+    const DIGITS: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    loop {
+        let idx = *counter;
+        *counter += 1;
+        let hi = DIGITS[(idx / 36) % 36] as char;
+        let lo = DIGITS[idx % 36] as char;
+        let tags = [
+            format!("H{hi}{lo}1"),
+            format!("H{hi}{lo}2"),
+            format!("H{hi}{lo}3"),
+        ];
+        if tags.iter().all(|t| !used.contains(t)) {
+            for t in &tags {
+                used.insert(t.clone());
+            }
+            return tags;
+        }
+    }
+}
+
 fn estimate_trajectory_segments(
-    doc: &Document,
-    style_key: &str,
+    axes: Option<&AxesDocument>,
     glyph: &Glyph,
     traj: &crate::model::Trajectory,
     max_err: f64,
 ) -> Result<usize, String> {
-    let axes = doc.axes.as_ref();
     let l0 = traj.span[0].resolve(axes)?;
     let l1 = traj.span[1].resolve(axes)?;
-    let gname = doc
-        .style_entries()
-        .into_iter()
-        .find(|(k, _, _, _)| *k == style_key)
-        .and_then(|(_, _, _, gs)| gs.iter().find(|(_, g)| std::ptr::eq(*g, glyph)))
-        .map(|(n, _)| n.as_str())
-        .unwrap_or("");
-    let e0 = evaluate_glyph(doc, Some(style_key), gname, &l0)?;
-    let e1 = evaluate_glyph(doc, Some(style_key), gname, &l1)?;
+    let e0 = evaluate_glyph_at_effective(glyph, axes, &l0, false)?;
+    let e1 = evaluate_glyph_at_effective(glyph, axes, &l1, false)?;
 
     let p0_map = collect_target_positions(&glyph.origin.contours, &e0);
     let p1_map = collect_target_positions(&glyph.origin.contours, &e1);
@@ -578,30 +780,34 @@ fn estimate_trajectory_segments(
     let mut worst = 2usize;
     match &traj.curve {
         TrajectoryCurve::QuadraticBezier { controls } => {
-            for (target, ctrl) in controls {
-                if let (Some(&p0), Some(&p1)) = (p0_map.get(target), p1_map.get(target)) {
-                    let qw = match traj.frame {
-                        TrajectoryFrame::World => *ctrl,
-                        TrajectoryFrame::Chord => chord_to_world(p0, p1, *ctrl),
-                    };
-                    let (c1, c2) = quad_to_cubic_controls(p0, qw, p1);
-                    let (_, n) = curvature_bound_samples(p0, c1, c2, p1, &traj.timing, max_err);
-                    worst = worst.max(n);
+            for (pattern, ctrl) in controls {
+                for target in expand_poly_targets(pattern, &p0_map) {
+                    if let (Some(&p0), Some(&p1)) = (p0_map.get(&target), p1_map.get(&target)) {
+                        let qw = match traj.frame {
+                            TrajectoryFrame::World => *ctrl,
+                            TrajectoryFrame::Chord => chord_to_world(p0, p1, *ctrl),
+                        };
+                        let (c1, c2) = quad_to_cubic_controls(p0, qw, p1);
+                        let (_, n) = curvature_bound_samples(p0, c1, c2, p1, &traj.timing, max_err);
+                        worst = worst.max(n);
+                    }
                 }
             }
         }
         TrajectoryCurve::CubicBezier { controls } => {
-            for (target, [ctrl1, ctrl2]) in controls {
-                if let (Some(&p0), Some(&p1)) = (p0_map.get(target), p1_map.get(target)) {
-                    let (c1, c2) = match traj.frame {
-                        TrajectoryFrame::World => (*ctrl1, *ctrl2),
-                        TrajectoryFrame::Chord => (
-                            chord_to_world(p0, p1, *ctrl1),
-                            chord_to_world(p0, p1, *ctrl2),
-                        ),
-                    };
-                    let (_, n) = curvature_bound_samples(p0, c1, c2, p1, &traj.timing, max_err);
-                    worst = worst.max(n);
+            for (pattern, [ctrl1, ctrl2]) in controls {
+                for target in expand_poly_targets(pattern, &p0_map) {
+                    if let (Some(&p0), Some(&p1)) = (p0_map.get(&target), p1_map.get(&target)) {
+                        let (c1, c2) = match traj.frame {
+                            TrajectoryFrame::World => (*ctrl1, *ctrl2),
+                            TrajectoryFrame::Chord => (
+                                chord_to_world(p0, p1, *ctrl1),
+                                chord_to_world(p0, p1, *ctrl2),
+                            ),
+                        };
+                        let (_, n) = curvature_bound_samples(p0, c1, c2, p1, &traj.timing, max_err);
+                        worst = worst.max(n);
+                    }
                 }
             }
         }
@@ -612,6 +818,14 @@ fn estimate_trajectory_segments(
         } => {
             let cw = direction == "cw";
             for (target, &p0) in &p0_map {
+                if !traj.targets.is_empty()
+                    && !traj.targets.iter().any(|pat| {
+                        pat.strip_suffix('*')
+                            .map_or(target == pat, |pref| target.starts_with(pref))
+                    })
+                {
+                    continue;
+                }
                 if let Some(&p1) = p1_map.get(target) {
                     let (_, n) = circular_arc_bound_samples(
                         p0,
@@ -628,6 +842,18 @@ fn estimate_trajectory_segments(
         }
     }
     Ok(worst)
+}
+
+fn expand_poly_targets(pattern: &str, positions: &BTreeMap<String, [f64; 2]>) -> Vec<String> {
+    if let Some(prefix) = pattern.strip_suffix('*') {
+        positions
+            .keys()
+            .filter(|k| k.starts_with(prefix) && !k.ends_with(".in") && !k.ends_with(".out"))
+            .cloned()
+            .collect()
+    } else {
+        vec![pattern.to_owned()]
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -736,6 +962,12 @@ fn write_master_ufo(
         };
         let eval = if let Some(poly) = poly_override {
             evaluate_polynomial_master(&eval_doc, gname, glyph, default_loc, poly)?
+        } else if doc.axes.as_ref().is_some_and(|a| !a.avar2.is_empty())
+            || active_axes.is_some_and(|a| !a.avar2.is_empty())
+        {
+            // H1 fix: when DesignSpace exports `<mappings>` for authored `avar2`, masters live in
+            // already-mapped post-coupling designspace so evaluate directly without re-applying avar2.
+            evaluate_glyph_at_effective(glyph, active_axes, user_loc, true)?
         } else {
             evaluate_glyph(&eval_doc, None, gname, user_loc)?
         };
@@ -766,7 +998,9 @@ fn evaluate_polynomial_master(
     _default_loc: &CoordMap,
     poly: &PolyMasterOverride,
 ) -> Result<EvaluatedGlyph, String> {
-    let mut base = evaluate_glyph(eval_doc, None, gname, &poly.orth_loc)?;
+    let mut base =
+        evaluate_glyph_at_effective(glyph, eval_doc.axes.as_ref(), &poly.orth_loc, true)?;
+    let _ = gname;
     if poly.stage == 3 || glyph.trajectories.is_empty() {
         return Ok(base);
     }
@@ -788,7 +1022,7 @@ fn evaluate_polynomial_master(
     };
 
     for traj in &glyph.trajectories {
-        if traj.suspended.is_some() {
+        if traj.suspended.is_some() || traj.handle_policy == HandlePolicy::ProportionalChord {
             continue;
         }
         let l0 = traj.span[0].resolve(axes)?;
@@ -799,6 +1033,7 @@ fn evaluate_polynomial_master(
             traj.axis.clone(),
             (a0 * 1000.0).round() as i64,
             (a1 * 1000.0).round() as i64,
+            timing_key(&traj.timing),
         );
         if key != poly.span_key {
             continue;
@@ -818,47 +1053,77 @@ fn evaluate_polynomial_master(
         loc0.insert(traj.axis.clone(), a0);
         let mut loc1 = poly.orth_loc.clone();
         loc1.insert(traj.axis.clone(), a1);
-        let e0 = evaluate_glyph(eval_doc, None, gname, &loc0)?;
-        let e1 = evaluate_glyph(eval_doc, None, gname, &loc1)?;
+        let e0 = evaluate_glyph_at_effective(glyph, axes, &loc0, false)?;
+        let e1 = evaluate_glyph_at_effective(glyph, axes, &loc1, false)?;
 
         let p0_nodes = collect_target_positions(&glyph.origin.contours, &e0);
         let p1_nodes = collect_target_positions(&glyph.origin.contours, &e1);
 
         match &traj.curve {
             TrajectoryCurve::QuadraticBezier { controls } => {
-                let carry = traj.handle_policy != HandlePolicy::Explicit;
-                for (target, ctrl) in controls {
-                    let (Some(&p0), Some(&p1)) = (p0_nodes.get(target), p1_nodes.get(target))
-                    else {
-                        continue;
-                    };
-                    let qw = match traj.frame {
-                        TrajectoryFrame::World => *ctrl,
-                        TrajectoryFrame::Chord => chord_to_world(p0, p1, *ctrl),
-                    };
-                    let (c1, c2) = quad_to_cubic_controls(p0, qw, p1);
-                    let (dc1, dc2) = nonlinear_deviations(p0, c1, c2, p1);
-                    let delta = coeff(dc1, dc2, s_perp);
-                    apply_poly_delta(&glyph.origin.contours, &mut base, target, delta, carry);
+                let carry = traj.handle_policy == HandlePolicy::FollowNode;
+                for (pattern, ctrl) in controls {
+                    for target in expand_poly_targets(pattern, &p0_nodes) {
+                        let (Some(&p0), Some(&p1)) = (p0_nodes.get(&target), p1_nodes.get(&target))
+                        else {
+                            continue;
+                        };
+                        let qw = match traj.frame {
+                            TrajectoryFrame::World => *ctrl,
+                            TrajectoryFrame::Chord => chord_to_world(p0, p1, *ctrl),
+                        };
+                        let (mut c1, mut c2) = quad_to_cubic_controls(p0, qw, p1);
+                        enforce_trajectory_joins(
+                            glyph,
+                            axes,
+                            &poly.orth_loc,
+                            traj,
+                            &target,
+                            a0,
+                            a1,
+                            p0,
+                            p1,
+                            &mut c1,
+                            &mut c2,
+                        );
+                        let (dc1, dc2) = nonlinear_deviations(p0, c1, c2, p1);
+                        let delta = coeff(dc1, dc2, s_perp);
+                        apply_poly_delta(&glyph.origin.contours, &mut base, &target, delta, carry);
+                    }
                 }
             }
             TrajectoryCurve::CubicBezier { controls } => {
-                let carry = traj.handle_policy != HandlePolicy::Explicit;
-                for (target, [ctrl1, ctrl2]) in controls {
-                    let (Some(&p0), Some(&p1)) = (p0_nodes.get(target), p1_nodes.get(target))
-                    else {
-                        continue;
-                    };
-                    let (c1, c2) = match traj.frame {
-                        TrajectoryFrame::World => (*ctrl1, *ctrl2),
-                        TrajectoryFrame::Chord => (
-                            chord_to_world(p0, p1, *ctrl1),
-                            chord_to_world(p0, p1, *ctrl2),
-                        ),
-                    };
-                    let (dc1, dc2) = nonlinear_deviations(p0, c1, c2, p1);
-                    let delta = coeff(dc1, dc2, s_perp);
-                    apply_poly_delta(&glyph.origin.contours, &mut base, target, delta, carry);
+                let carry = traj.handle_policy == HandlePolicy::FollowNode;
+                for (pattern, [ctrl1, ctrl2]) in controls {
+                    for target in expand_poly_targets(pattern, &p0_nodes) {
+                        let (Some(&p0), Some(&p1)) = (p0_nodes.get(&target), p1_nodes.get(&target))
+                        else {
+                            continue;
+                        };
+                        let (mut c1, mut c2) = match traj.frame {
+                            TrajectoryFrame::World => (*ctrl1, *ctrl2),
+                            TrajectoryFrame::Chord => (
+                                chord_to_world(p0, p1, *ctrl1),
+                                chord_to_world(p0, p1, *ctrl2),
+                            ),
+                        };
+                        enforce_trajectory_joins(
+                            glyph,
+                            axes,
+                            &poly.orth_loc,
+                            traj,
+                            &target,
+                            a0,
+                            a1,
+                            p0,
+                            p1,
+                            &mut c1,
+                            &mut c2,
+                        );
+                        let (dc1, dc2) = nonlinear_deviations(p0, c1, c2, p1);
+                        let delta = coeff(dc1, dc2, s_perp);
+                        apply_poly_delta(&glyph.origin.contours, &mut base, &target, delta, carry);
+                    }
                 }
             }
             TrajectoryCurve::CircularArc {
@@ -891,14 +1156,66 @@ fn evaluate_polynomial_master(
                         {
                             for ((cur, &p0), &p1) in pts_cur.iter_mut().zip(pts0).zip(pts1) {
                                 let sweep = circular_arc_sweep(p0, p1, *center, cw, *sweep_deg);
-                                if sweep.abs() <= std::f64::consts::FRAC_PI_2 + 1e-4 {
-                                    let (c1, c2, _) = circular_arc_to_cubic(p0, p1, *center, cw);
-                                    let (dc1, dc2) = nonlinear_deviations(p0, c1, c2, p1);
-                                    let delta = coeff(dc1, dc2, s_perp);
-                                    cur[0] += delta[0];
-                                    cur[1] += delta[1];
+                                if sweep.abs() > std::f64::consts::FRAC_PI_2 + 1e-4 {
+                                    return Err(format!(
+                                        "circular_arc trajectory {:?} on {addr} sweep {:.2} deg exceeds 90 deg polynomial limit",
+                                        traj.id,
+                                        sweep.to_degrees()
+                                    ));
                                 }
+                                let (c1, c2, _) =
+                                    circular_arc_to_cubic(p0, p1, *center, cw, *sweep_deg);
+                                let (dc1, dc2) = nonlinear_deviations(p0, c1, c2, p1);
+                                let delta = coeff(dc1, dc2, s_perp);
+                                cur[0] += delta[0];
+                                cur[1] += delta[1];
                             }
+                        }
+                    }
+                }
+                for (aname, pos) in &mut base.anchors {
+                    let addr = format!("anchor:{aname}");
+                    if traj.targets.iter().any(|pat| {
+                        pat.strip_suffix('*')
+                            .map_or(addr == *pat, |pref| addr.starts_with(pref))
+                    }) && let (Some(&p0), Some(&p1)) = (p0_nodes.get(&addr), p1_nodes.get(&addr))
+                    {
+                        let sweep = circular_arc_sweep(p0, p1, *center, cw, *sweep_deg);
+                        if sweep.abs() > std::f64::consts::FRAC_PI_2 + 1e-4 {
+                            return Err(format!(
+                                "circular_arc trajectory {:?} on {addr} exceeds 90 deg polynomial limit",
+                                traj.id
+                            ));
+                        }
+                        let (c1, c2, _) = circular_arc_to_cubic(p0, p1, *center, cw, *sweep_deg);
+                        let (dc1, dc2) = nonlinear_deviations(p0, c1, c2, p1);
+                        let delta = coeff(dc1, dc2, s_perp);
+                        pos[0] += delta[0];
+                        pos[1] += delta[1];
+                    }
+                }
+                for comp in &mut base.components {
+                    let addr = format!("component:{}", comp.id);
+                    if traj.targets.iter().any(|pat| {
+                        pat.strip_suffix('*')
+                            .map_or(addr == *pat, |pref| addr.starts_with(pref))
+                    }) && let (Some(&p0), Some(&p1)) = (p0_nodes.get(&addr), p1_nodes.get(&addr))
+                    {
+                        let sweep = circular_arc_sweep(p0, p1, *center, cw, *sweep_deg);
+                        if sweep.abs() > std::f64::consts::FRAC_PI_2 + 1e-4 {
+                            return Err(format!(
+                                "circular_arc trajectory {:?} on {addr} exceeds 90 deg polynomial limit",
+                                traj.id
+                            ));
+                        }
+                        let (c1, c2, _) = circular_arc_to_cubic(p0, p1, *center, cw, *sweep_deg);
+                        let (dc1, dc2) = nonlinear_deviations(p0, c1, c2, p1);
+                        let delta = coeff(dc1, dc2, s_perp);
+                        comp.translate[0] += delta[0];
+                        comp.translate[1] += delta[1];
+                        if let Some(m) = comp.affine.as_mut() {
+                            m[4] += delta[0];
+                            m[5] += delta[1];
                         }
                     }
                 }
@@ -1046,6 +1363,7 @@ fn apply_poly_delta(
 fn render_designspace(
     axes_doc: Option<&AxesDocument>,
     family_name: &str,
+    stat: Option<&StatTable>,
     sources: &[(String, String, CoordMap)],
     avar2_spans: &[Avar2HoiSpan],
     variant_rules: &[VariantRule],
@@ -1076,6 +1394,40 @@ fn render_designspace(
                     fmt_num(*u),
                     fmt_num(*d)
                 ));
+            }
+            // Emit DesignSpace 5 per-axis STAT labels (Formats 1, 2, 3) when authored in `font.stat`.
+            if let Some(stat_spec) = stat {
+                let axis_labels: Vec<_> = stat_spec
+                    .axis_values
+                    .iter()
+                    .filter(|av| av.axis.as_deref() == Some(ax.tag.as_str()))
+                    .collect();
+                if !axis_labels.is_empty() {
+                    out.push_str("      <labels>\n");
+                    for av in axis_labels {
+                        let mut attrs = format!("name=\"{}\"", xml_esc(&av.name));
+                        if let Some(v) = av.value {
+                            attrs.push_str(&format!(" uservalue=\"{}\"", fmt_num(v)));
+                        }
+                        if let Some(lo) = av.range_min {
+                            attrs.push_str(&format!(" userminimum=\"{}\"", fmt_num(lo)));
+                        }
+                        if let Some(hi) = av.range_max {
+                            attrs.push_str(&format!(" usermaximum=\"{}\"", fmt_num(hi)));
+                        }
+                        if let Some(lv) = av.linked_value {
+                            attrs.push_str(&format!(" linkeduservalue=\"{}\"", fmt_num(lv)));
+                        }
+                        if av.elidable {
+                            attrs.push_str(" elidable=\"true\"");
+                        }
+                        if av.older_sibling {
+                            attrs.push_str(" oldersiblingfontattribute=\"true\"");
+                        }
+                        out.push_str(&format!("        <label {attrs}/>\n"));
+                    }
+                    out.push_str("      </labels>\n");
+                }
             }
             out.push_str("    </axis>\n");
         }
@@ -1234,8 +1586,43 @@ fn render_designspace(
         out.push_str("  </instances>\n");
     }
 
+    // Emit DesignSpace 5 Format 4 multi-axis STAT `<labels>` when present in `font.stat`.
+    if let Some(stat_spec) = stat {
+        let f4_labels: Vec<_> = stat_spec
+            .axis_values
+            .iter()
+            .filter(|av| av.axis.is_none() && !av.location.is_empty())
+            .collect();
+        if !f4_labels.is_empty() {
+            out.push_str("  <labels>\n");
+            for av in f4_labels {
+                let mut attrs = format!("name=\"{}\"", xml_esc(&av.name));
+                if av.elidable {
+                    attrs.push_str(" elidable=\"true\"");
+                }
+                if av.older_sibling {
+                    attrs.push_str(" oldersiblingfontattribute=\"true\"");
+                }
+                out.push_str(&format!("    <label {attrs}>\n"));
+                for (tag, &val) in &av.location {
+                    let ax_name = axes_doc
+                        .and_then(|a| a.axis(tag))
+                        .map_or(tag.as_str(), |a| a.name.as_str());
+                    out.push_str(&format!(
+                        "      <dimension name=\"{}\" uservalue=\"{}\"/>\n",
+                        xml_esc(ax_name),
+                        fmt_num(val)
+                    ));
+                }
+                out.push_str("    </label>\n");
+            }
+            out.push_str("  </labels>\n");
+        }
+    }
+
     if !variant_rules.is_empty() {
-        out.push_str("  <rules processing=\"last\">\n");
+        // H7 fix: DesignSpace `processing="first"` maps to OpenType `rvrn` (matching spec §8.4).
+        out.push_str("  <rules processing=\"first\">\n");
         for (rule_name, base_glyph, alt_glyph, when) in variant_rules {
             out.push_str(&format!("    <rule name=\"{}\">\n", xml_esc(rule_name)));
             out.push_str("      <conditionset>\n");
@@ -1291,39 +1678,68 @@ fn render_fontinfo_plist(
     user_loc: &CoordMap,
 ) -> String {
     let vm = &style.vertical_metrics;
-    let matched_sample = style.metric_samples.iter().find(|ms| {
-        ms.at.resolve(active_axes).is_ok_and(|loc| {
-            let filled = fill_defaults(active_axes, &loc);
-            coord_key(&filled) == coord_key(user_loc)
-        })
-    });
-    let asc = matched_sample
-        .and_then(|m| m.ascender)
-        .or(style.ascender)
-        .unwrap_or(vm.typo_ascender);
-    let desc = matched_sample
-        .and_then(|m| m.descender)
-        .or(style.descender)
-        .unwrap_or(vm.typo_descender);
-    let cap_height = matched_sample
-        .and_then(|m| m.cap_height)
-        .or(style.cap_height);
-    let x_height = matched_sample.and_then(|m| m.x_height).or(style.x_height);
-    let underline_position = matched_sample
-        .and_then(|m| m.underline_position)
-        .or(style.underline_position);
-    let underline_thickness = matched_sample
-        .and_then(|m| m.underline_thickness)
-        .or(style.underline_thickness);
-    let strikeout_position = matched_sample
-        .and_then(|m| m.strikeout_position)
-        .or(style.strikeout_position);
-    let strikeout_size = matched_sample
-        .and_then(|m| m.strikeout_size)
-        .or(style.strikeout_size);
-    let caret_offset = matched_sample
-        .and_then(|m| m.caret_offset)
-        .or(style.caret_offset);
+    let default_loc = active_axes
+        .map(AxesDocument::default_location)
+        .unwrap_or_default();
+    let interp_i16 =
+        |base: Option<i16>, extract: fn(&StyleMetricSample) -> Option<i16>| -> Option<i16> {
+            let base_v = base?;
+            if style.metric_samples.is_empty() {
+                return Some(base_v);
+            }
+            let mut norms: Vec<NormalizedLoc> = vec![NormalizedLoc::new()];
+            let mut vals: Vec<f64> = vec![f64::from(base_v)];
+            for ms in &style.metric_samples {
+                if let Some(v) = extract(ms)
+                    && let Ok(loc) = ms.at.resolve(active_axes)
+                {
+                    let norm = normalize_location(active_axes, &default_loc, &loc);
+                    if !norm.is_empty() {
+                        norms.push(norm);
+                        vals.push(f64::from(v));
+                    }
+                }
+            }
+            if norms.len() == 1 {
+                return Some(base_v);
+            }
+            let (order, supports) = compute_master_supports(&norms);
+            let mut deltas = vec![0.0; order.len()];
+            for (pos_i, &idx_i) in order.iter().enumerate() {
+                let mut d = vals[idx_i];
+                for pos_j in 0..pos_i {
+                    let s = support_scalar(&supports[pos_j], &norms[idx_i]);
+                    if s != 0.0 {
+                        d -= s * deltas[pos_j];
+                    }
+                }
+                deltas[pos_i] = d;
+            }
+            let q_norm = normalize_location(active_axes, &default_loc, user_loc);
+            let mut out_v = 0.0;
+            for (pos, &d) in deltas.iter().enumerate() {
+                let s = support_scalar(&supports[pos], &q_norm);
+                if s != 0.0 {
+                    out_v += s * d;
+                }
+            }
+            Some(out_v.round() as i16)
+        };
+    let asc = interp_i16(Some(style.ascender.unwrap_or(vm.typo_ascender)), |m| {
+        m.ascender
+    })
+    .unwrap_or(vm.typo_ascender);
+    let desc = interp_i16(Some(style.descender.unwrap_or(vm.typo_descender)), |m| {
+        m.descender
+    })
+    .unwrap_or(vm.typo_descender);
+    let cap_height = interp_i16(style.cap_height, |m| m.cap_height);
+    let x_height = interp_i16(style.x_height, |m| m.x_height);
+    let underline_position = interp_i16(style.underline_position, |m| m.underline_position);
+    let underline_thickness = interp_i16(style.underline_thickness, |m| m.underline_thickness);
+    let strikeout_position = interp_i16(style.strikeout_position, |m| m.strikeout_position);
+    let strikeout_size = interp_i16(style.strikeout_size, |m| m.strikeout_size);
+    let caret_offset = interp_i16(style.caret_offset, |m| m.caret_offset);
 
     let mut out = String::new();
     out.push_str("<?xml version='1.0' encoding='UTF-8'?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n  <dict>\n");
@@ -1367,13 +1783,28 @@ fn render_fontinfo_plist(
         if let Some(v) = &names.manufacturer_url {
             push_plist_str(&mut out, "openTypeNameManufacturerURL", v);
         }
+        if let Some(v) = &names.description {
+            push_plist_str(&mut out, "openTypeNameDescription", v);
+        }
+        if let Some(v) = &names.sample_text {
+            push_plist_str(&mut out, "openTypeNameSampleText", v);
+        }
+        if let Some(v) = &names.trademark {
+            push_plist_str(&mut out, "trademark", v);
+        }
     }
-    if doc.font.license.spdx == "OFL-1.1" {
+    if let Some(text) = &doc.font.license.text {
+        push_plist_str(&mut out, "openTypeNameLicense", text);
+    } else if doc.font.license.spdx == "OFL-1.1" {
         push_plist_str(
             &mut out,
             "openTypeNameLicense",
             "This Font Software is licensed under the SIL Open Font License, Version 1.1. This license is available with a FAQ at: https://scripts.sil.org/OFL",
         );
+    }
+    if let Some(url) = &doc.font.license.url {
+        push_plist_str(&mut out, "openTypeNameLicenseURL", url);
+    } else if doc.font.license.spdx == "OFL-1.1" {
         push_plist_str(
             &mut out,
             "openTypeNameLicenseURL",
@@ -1710,7 +2141,15 @@ fn render_glif(gname: &str, glyph: &Glyph, eval: &EvaluatedGlyph) -> String {
         "<glyph name=\"{}\" format=\"2\">\n",
         xml_esc(gname)
     ));
-    out.push_str(&format!("  <advance width=\"{}\"/>\n", fmt_num(eval.width)));
+    if let Some(va) = eval.v_advance {
+        out.push_str(&format!(
+            "  <advance width=\"{}\" height=\"{}\"/>\n",
+            fmt_num(eval.width),
+            fmt_num(va)
+        ));
+    } else {
+        out.push_str(&format!("  <advance width=\"{}\"/>\n", fmt_num(eval.width)));
+    }
 
     for u in &glyph.unicodes {
         let hex = u
@@ -1753,17 +2192,17 @@ fn render_glif(gname: &str, glyph: &Glyph, eval: &EvaluatedGlyph) -> String {
 fn render_glif_component(out: &mut String, comp: &VarcComponent) {
     let m = comp.to_affine();
     out.push_str(&format!("    <component base=\"{}\"", xml_esc(&comp.base)));
-    if (m[0] - 1.0).abs() > 1e-6 {
-        out.push_str(&format!(" xScale=\"{}\"", fmt_num(m[0])));
+    if (m[0] - 1.0).abs() > 1e-9 {
+        out.push_str(&format!(" xScale=\"{}\"", fmt_exact_float(m[0])));
     }
-    if m[1].abs() > 1e-6 {
-        out.push_str(&format!(" xyScale=\"{}\"", fmt_num(m[1])));
+    if m[1].abs() > 1e-9 {
+        out.push_str(&format!(" xyScale=\"{}\"", fmt_exact_float(m[1])));
     }
-    if m[2].abs() > 1e-6 {
-        out.push_str(&format!(" yxScale=\"{}\"", fmt_num(m[2])));
+    if m[2].abs() > 1e-9 {
+        out.push_str(&format!(" yxScale=\"{}\"", fmt_exact_float(m[2])));
     }
-    if (m[3] - 1.0).abs() > 1e-6 {
-        out.push_str(&format!(" yScale=\"{}\"", fmt_num(m[3])));
+    if (m[3] - 1.0).abs() > 1e-9 {
+        out.push_str(&format!(" yScale=\"{}\"", fmt_exact_float(m[3])));
     }
     if m[4].abs() > 1e-6 {
         out.push_str(&format!(" xOffset=\"{}\"", fmt_num(m[4])));
@@ -1932,14 +2371,14 @@ fn merge_ltr_kerning(tables: &BTreeMap<String, KerningTable>) -> KerningTable {
     out
 }
 
-/// Render RTL (`kern` with `lookupflag RightToLeft`) and TTB (`vkrn`) kerning tables into `.fea`.
+/// Render RTL (script-scoped `kern` with `lookupflag IgnoreMarks`) and TTB (`vkrn`) kerning tables into `.fea`.
 fn render_directional_kerning_fea(
     axes: Option<&AxesDocument>,
     tables: &BTreeMap<String, KerningTable>,
     user_loc: &CoordMap,
 ) -> Result<String, String> {
     let mut out = String::new();
-    for (idx, table) in tables.values().enumerate() {
+    for (idx, (table_key, table)) in tables.iter().enumerate() {
         if table.direction == KerningDirection::Ltr {
             continue;
         }
@@ -1967,20 +2406,34 @@ fn render_directional_kerning_fea(
         };
         match table.direction {
             KerningDirection::Rtl => {
-                out.push_str(&format!(
-                    "feature kern {{\n  lookup {prefix} {{\n    lookupflag RightToLeft IgnoreMarks;\n"
-                ));
+                // M3 fix: `lookupflag RightToLeft` only affects cursive attachment in OpenType GPOS;
+                // isolate RTL pair positioning by explicit RTL script tags (`arab`, `hebr`, etc.).
+                let scripts: Vec<&str> = match table_key.to_ascii_lowercase().as_str() {
+                    "arab" | "arabic" => vec!["arab"],
+                    "hebr" | "hebrew" => vec!["hebr"],
+                    "syrc" => vec!["syrc"],
+                    "thaa" => vec!["thaa"],
+                    "nkoo" => vec!["nkoo"],
+                    _ => vec!["arab", "hebr"],
+                };
+                out.push_str(&format!("lookup {prefix} {{\n  lookupflag IgnoreMarks;\n"));
                 for ((a, b), val) in evaluated {
                     let v = val.round() as i32;
                     if v != 0 {
                         out.push_str(&format!(
-                            "    pos {} {} <{v} 0 {v} 0>;\n",
+                            "  pos {} {} <{v} 0 {v} 0>;\n",
                             resolve(&a, 1),
                             resolve(&b, 2)
                         ));
                     }
                 }
-                out.push_str(&format!("  }} {prefix};\n}} kern;\n"));
+                out.push_str(&format!("}} {prefix};\nfeature kern {{\n"));
+                for sc in scripts {
+                    out.push_str(&format!(
+                        "  script {sc};\n  language dflt;\n  lookup {prefix};\n"
+                    ));
+                }
+                out.push_str("} kern;\n");
             }
             KerningDirection::Ttb => {
                 out.push_str(&format!("feature vkrn {{\n  lookup {prefix} {{\n"));
@@ -2045,6 +2498,15 @@ fn sanitize_filename(name: &str) -> String {
         "Font".to_owned()
     } else {
         cleaned
+    }
+}
+
+fn fmt_exact_float(v: f64) -> String {
+    let clean = if v == 0.0 { 0.0 } else { v };
+    if clean.fract() == 0.0 && clean.abs() < 9.0e15 {
+        format!("{}", clean as i64)
+    } else {
+        format!("{clean}")
     }
 }
 

@@ -73,26 +73,52 @@ pub fn apply_ops(
         ));
     }
 
+    // H8 fix: stage every operation on a clone before committing so a mid-batch error
+    // leaves `doc` 100% untouched for both Rust callers and the CLI.
     if batch.target == "origin" {
+        let mut staged_origin = glyph.origin.clone();
+        let mut staged_trajs = glyph.trajectories.clone();
         for op in &batch.ops {
-            apply_op_to_origin(&mut glyph.origin, op)?;
+            if let EditOp::SetTrajectory { trajectory } = op {
+                upsert_trajectory(&mut staged_trajs, trajectory.clone());
+            } else {
+                apply_op_to_origin(&mut staged_origin, op)?;
+            }
         }
-        let new_hash = sha256_short(&glyph.origin)?;
-        glyph.origin.sha256 = Some(new_hash.clone());
+        let new_hash = sha256_short(&staged_origin)?;
+        staged_origin.sha256 = Some(new_hash.clone());
+        glyph.origin = staged_origin;
+        glyph.trajectories = staged_trajs;
         Ok(new_hash)
     } else {
         let origin_contours = glyph.origin.contours.clone();
-        let sample = glyph
+        let sample_idx = glyph
             .samples
-            .iter_mut()
-            .find(|s| s.id == batch.target)
+            .iter()
+            .position(|s| s.id == batch.target)
             .ok_or_else(|| format!("sample {:?} not found", batch.target))?;
+        let mut staged_sample = glyph.samples[sample_idx].clone();
+        let mut staged_trajs = glyph.trajectories.clone();
         for op in &batch.ops {
-            apply_op_to_sample(&origin_contours, sample, op)?;
+            if let EditOp::SetTrajectory { trajectory } = op {
+                upsert_trajectory(&mut staged_trajs, trajectory.clone());
+            } else {
+                apply_op_to_sample(&origin_contours, &mut staged_sample, op)?;
+            }
         }
-        let new_hash = sha256_short(sample)?;
-        sample.sha256 = Some(new_hash.clone());
+        let new_hash = sha256_short(&staged_sample)?;
+        staged_sample.sha256 = Some(new_hash.clone());
+        glyph.samples[sample_idx] = staged_sample;
+        glyph.trajectories = staged_trajs;
         Ok(new_hash)
+    }
+}
+
+fn upsert_trajectory(trajs: &mut Vec<crate::model::Trajectory>, traj: crate::model::Trajectory) {
+    if let Some(existing) = trajs.iter_mut().find(|t| t.id == traj.id) {
+        *existing = traj;
+    } else {
+        trajs.push(traj);
     }
 }
 
@@ -221,6 +247,15 @@ fn apply_op_to_origin(origin: &mut crate::model::OriginSample, op: &EditOp) -> R
             origin.anchors.insert(name.clone(), [*x, *y]);
             Ok(())
         }
+        EditOp::SetComponent { component } => {
+            if let Some(existing) = origin.components.iter_mut().find(|c| c.id == component.id) {
+                *existing = component.clone();
+            } else {
+                origin.components.push(component.clone());
+            }
+            Ok(())
+        }
+        EditOp::SetTrajectory { .. } => Ok(()),
         EditOp::EnforceConstraints { contour } => {
             let c = origin
                 .contours
@@ -358,6 +393,13 @@ fn apply_op_to_sample(
             sample.anchors.insert(name.clone(), [*x, *y]);
             Ok(())
         }
+        EditOp::SetComponent { component } => {
+            sample
+                .components
+                .insert(component.id.clone(), component.clone());
+            Ok(())
+        }
+        EditOp::SetTrajectory { .. } => Ok(()),
         EditOp::ScaleHandle { .. } | EditOp::EnforceConstraints { .. } => {
             Err("ScaleHandle and EnforceConstraints currently apply to origin layers".into())
         }

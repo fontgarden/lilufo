@@ -143,6 +143,9 @@ enum Command {
         /// Maximum tolerated advance/shaping drift in font units (default `0`).
         #[arg(long, default_value_t = 0)]
         tolerance: i32,
+        /// Optional independent tolerance for glyph bounding-box edges (defaults to `--tolerance`).
+        #[arg(long)]
+        bbox_tolerance: Option<i32>,
         #[arg(long)]
         json: bool,
     },
@@ -154,11 +157,14 @@ enum Command {
         #[arg(short, long)]
         out: PathBuf,
         /// Capture date string (`YYYY-MM-DD`).
-        #[arg(long, default_value = "2026-12-19")]
+        #[arg(long, default_value = "2026-12-20")]
         date: String,
         /// Sample text strings to lock via HarfRust shaping (repeatable).
         #[arg(long)]
         shape: Vec<String>,
+        /// Optional variation coordinates (`wght=900,opsz=14`) at which to lock advances (repeatable).
+        #[arg(long)]
+        at: Vec<String>,
     },
     /// Emit JSON Schemas (`lilufo-document.schema.json` and `lilufo-ops.schema.json`).
     Schema {
@@ -229,6 +235,23 @@ fn run(cli: Cli) -> Result<(), String> {
                     }
                 } else {
                     save_dir(&doc, &path)?;
+                }
+            } else if path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("jsonl"))
+            {
+                let tmp = std::env::temp_dir()
+                    .join(format!("lilufo-fmt-jsonl-{}.jsonl", std::process::id()));
+                save_jsonl(&doc, &tmp)?;
+                let formatted = fs::read_to_string(&tmp).map_err(|e| e.to_string())?;
+                let _ = fs::remove_file(&tmp);
+                if check {
+                    let existing = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+                    if existing != formatted {
+                        return Err(format!("{} is not in canonical form", path.display()));
+                    }
+                } else {
+                    fs::write(&path, formatted).map_err(|e| e.to_string())?;
                 }
             } else {
                 let formatted = to_canonical_json(&doc)?;
@@ -431,6 +454,7 @@ fn run(cli: Cli) -> Result<(), String> {
             source,
             allow_added_codepoints,
             tolerance,
+            bbox_tolerance,
             json,
         } => {
             let ttf_bytes = fs::read(&binary).map_err(|e| format!("{}: {e}", binary.display()))?;
@@ -480,6 +504,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 &VerifyOptions {
                     allow_added_codepoints: allow_set,
                     tolerance,
+                    bbox_tolerance,
                 },
             )?;
             if json {
@@ -520,8 +545,15 @@ fn run(cli: Cli) -> Result<(), String> {
             out,
             date,
             shape,
+            at,
         } => {
             let ttf_bytes = fs::read(&binary).map_err(|e| format!("{}: {e}", binary.display()))?;
+            let mut advance_locs: Vec<(String, BTreeMap<String, f64>)> =
+                vec![("@default".to_owned(), BTreeMap::new())];
+            for loc_str in &at {
+                let parsed = parse_coords(loc_str)?;
+                advance_locs.push((loc_str.clone(), parsed));
+            }
             let shaping_inputs: Vec<_> = shape
                 .iter()
                 .enumerate()
@@ -534,7 +566,8 @@ fn run(cli: Cli) -> Result<(), String> {
                     )
                 })
                 .collect();
-            let pb = capture_production_baseline(&ttf_bytes, &date, &[], &shaping_inputs)?;
+            let pb =
+                capture_production_baseline(&ttf_bytes, &date, &advance_locs, &shaping_inputs)?;
             if let Some(parent) = out.parent()
                 && !parent.as_os_str().is_empty()
             {

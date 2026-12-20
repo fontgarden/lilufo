@@ -219,10 +219,11 @@ pub fn circular_arc_to_cubic(
     p1: [f64; 2],
     center: [f64; 2],
     clockwise: bool,
+    sweep_deg: Option<f64>,
 ) -> ([f64; 2], [f64; 2], f64) {
     let v0 = [p0[0] - center[0], p0[1] - center[1]];
     let v1 = [p1[0] - center[0], p1[1] - center[1]];
-    let sweep = circular_arc_sweep(p0, p1, center, clockwise, None);
+    let sweep = circular_arc_sweep(p0, p1, center, clockwise, sweep_deg);
     let kappa = (4.0 / 3.0) * (sweep / 4.0).tan();
     // Tangent vectors perpendicular to radius vectors `v0` and `v1` in sweep direction.
     let c1 = [p0[0] - kappa * v0[1], p0[1] + kappa * v0[0]];
@@ -242,8 +243,8 @@ pub fn circular_arc_deviation(
     s_perp: f64,
 ) -> [f64; 2] {
     let sweep = circular_arc_sweep(p0, p1, center, clockwise, sweep_deg);
-    if sweep.abs() <= std::f64::consts::FRAC_PI_2 + 1e-6 && sweep_deg.is_none() {
-        let (c1, c2, _) = circular_arc_to_cubic(p0, p1, center, clockwise);
+    if sweep.abs() <= std::f64::consts::FRAC_PI_2 + 1e-6 {
+        let (c1, c2, _) = circular_arc_to_cubic(p0, p1, center, clockwise, sweep_deg);
         let (dc1, dc2) = nonlinear_deviations(p0, c1, c2, p1);
         return evaluate_multi_axis_deviation(dc1, dc2, s, s_perp);
     }
@@ -281,8 +282,8 @@ pub fn circular_arc_bound_samples(
     max_error_units: f64,
 ) -> (f64, usize) {
     let sweep = circular_arc_sweep(p0, p1, center, clockwise, sweep_deg);
-    if sweep.abs() <= std::f64::consts::FRAC_PI_2 + 1e-6 && sweep_deg.is_none() {
-        let (c1, c2, _) = circular_arc_to_cubic(p0, p1, center, clockwise);
+    if sweep.abs() <= std::f64::consts::FRAC_PI_2 + 1e-6 {
+        let (c1, c2, _) = circular_arc_to_cubic(p0, p1, center, clockwise, sweep_deg);
         return curvature_bound_samples(p0, c1, c2, p1, timing, max_error_units);
     }
     let r = (p0[0] - center[0])

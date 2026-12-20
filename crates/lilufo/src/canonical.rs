@@ -16,6 +16,9 @@ enum OrderedJson {
     Int(i64),
     Uint(u64),
     Float(f64),
+    /// Lossless IEEE-754 float preserved inside opaque `extensions`, `migrated_vendor_data`, and
+    /// component transform fields (`affine`, `scale`, `skew`) so `F2Dot14` / `f32` precision is never lost.
+    ExactFloat(f64),
     String(String),
     Array(Vec<OrderedJson>),
     Object(Vec<(String, OrderedJson)>),
@@ -30,12 +33,16 @@ impl OrderedJson {
                 | Self::Int(_)
                 | Self::Uint(_)
                 | Self::Float(_)
+                | Self::ExactFloat(_)
                 | Self::String(_)
         )
     }
 
     fn is_number(&self) -> bool {
-        matches!(self, Self::Int(_) | Self::Uint(_) | Self::Float(_))
+        matches!(
+            self,
+            Self::Int(_) | Self::Uint(_) | Self::Float(_) | Self::ExactFloat(_)
+        )
     }
 
     fn as_str(&self) -> Option<&str> {
@@ -63,9 +70,17 @@ impl OrderedJson {
 /// Normalize a floating-point coordinate per spec §2.3:
 /// reject non-finite values, round to at most 4 decimal places, normalize `-0.0` to `0`,
 /// and emit exact integers when the fractional part is zero.
-fn normalize_f64(value: f64) -> Result<OrderedJson, String> {
+fn normalize_f64(value: f64, exact: bool) -> Result<OrderedJson, String> {
     if !value.is_finite() {
         return Err(format!("non-finite coordinate {value}"));
+    }
+    if exact {
+        let clean = if value == 0.0 { 0.0 } else { value };
+        return if clean.fract() == 0.0 && clean.abs() < 9.0e15 {
+            Ok(OrderedJson::Int(clean as i64))
+        } else {
+            Ok(OrderedJson::ExactFloat(clean))
+        };
     }
     let rounded = (value * 10_000.0).round() / 10_000.0;
     let clean = if rounded == 0.0 { 0.0 } else { rounded };
@@ -98,6 +113,10 @@ fn write_scalar(value: &OrderedJson, out: &mut String) {
             } else {
                 out.push_str(&s);
             }
+        }
+        OrderedJson::ExactFloat(f) => {
+            let clean = if *f == 0.0 { 0.0 } else { *f };
+            out.push_str(&serde_json::to_string(&clean).expect("finite float serializes"));
         }
         OrderedJson::String(s) => {
             out.push_str(&serde_json::to_string(s).expect("string serializes"));
@@ -338,10 +357,24 @@ impl ser::Error for SerError {
 }
 
 fn to_ordered_json<T: Serialize>(value: &T) -> Result<OrderedJson, String> {
-    value.serialize(OrderedSerializer).map_err(|e| e.0)
+    value
+        .serialize(OrderedSerializer {
+            exact_floats: false,
+        })
+        .map_err(|e| e.0)
 }
 
-struct OrderedSerializer;
+#[derive(Clone, Copy)]
+struct OrderedSerializer {
+    exact_floats: bool,
+}
+
+fn preserves_exact_floats(key: &str) -> bool {
+    matches!(
+        key,
+        "extensions" | "migrated_vendor_data" | "affine" | "scale" | "skew"
+    )
+}
 
 impl Serializer for OrderedSerializer {
     type Ok = OrderedJson;
@@ -392,11 +425,11 @@ impl Serializer for OrderedSerializer {
     }
 
     fn serialize_f32(self, v: f32) -> Result<Self::Ok, Self::Error> {
-        normalize_f64(f64::from(v)).map_err(SerError)
+        normalize_f64(f64::from(v), self.exact_floats).map_err(SerError)
     }
 
     fn serialize_f64(self, v: f64) -> Result<Self::Ok, Self::Error> {
-        normalize_f64(v).map_err(SerError)
+        normalize_f64(v, self.exact_floats).map_err(SerError)
     }
 
     fn serialize_char(self, v: char) -> Result<Self::Ok, Self::Error> {
@@ -460,12 +493,14 @@ impl Serializer for OrderedSerializer {
     fn serialize_seq(self, len: Option<usize>) -> Result<Self::SerializeSeq, Self::Error> {
         Ok(SeqBuilder {
             items: Vec::with_capacity(len.unwrap_or(0)),
+            exact_floats: self.exact_floats,
         })
     }
 
     fn serialize_tuple(self, len: usize) -> Result<Self::SerializeTuple, Self::Error> {
         Ok(SeqBuilder {
             items: Vec::with_capacity(len),
+            exact_floats: self.exact_floats,
         })
     }
 
@@ -476,6 +511,7 @@ impl Serializer for OrderedSerializer {
     ) -> Result<Self::SerializeTupleStruct, Self::Error> {
         Ok(SeqBuilder {
             items: Vec::with_capacity(len),
+            exact_floats: self.exact_floats,
         })
     }
 
@@ -489,6 +525,7 @@ impl Serializer for OrderedSerializer {
         Ok(TupleVariantBuilder {
             variant: variant.to_owned(),
             items: Vec::with_capacity(len),
+            exact_floats: self.exact_floats,
         })
     }
 
@@ -496,6 +533,7 @@ impl Serializer for OrderedSerializer {
         Ok(MapBuilder {
             entries: Vec::with_capacity(len.unwrap_or(0)),
             next_key: None,
+            exact_floats: self.exact_floats,
         })
     }
 
@@ -507,6 +545,7 @@ impl Serializer for OrderedSerializer {
         Ok(MapBuilder {
             entries: Vec::with_capacity(len),
             next_key: None,
+            exact_floats: self.exact_floats,
         })
     }
 
@@ -520,12 +559,14 @@ impl Serializer for OrderedSerializer {
         Ok(StructVariantBuilder {
             variant: variant.to_owned(),
             entries: Vec::with_capacity(len),
+            exact_floats: self.exact_floats,
         })
     }
 }
 
 struct SeqBuilder {
     items: Vec<OrderedJson>,
+    exact_floats: bool,
 }
 
 impl SerializeSeq for SeqBuilder {
@@ -533,7 +574,9 @@ impl SerializeSeq for SeqBuilder {
     type Error = SerError;
 
     fn serialize_element<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
-        self.items.push(value.serialize(OrderedSerializer)?);
+        self.items.push(value.serialize(OrderedSerializer {
+            exact_floats: self.exact_floats,
+        })?);
         Ok(())
     }
 
@@ -547,7 +590,9 @@ impl SerializeTuple for SeqBuilder {
     type Error = SerError;
 
     fn serialize_element<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
-        self.items.push(value.serialize(OrderedSerializer)?);
+        self.items.push(value.serialize(OrderedSerializer {
+            exact_floats: self.exact_floats,
+        })?);
         Ok(())
     }
 
@@ -561,7 +606,9 @@ impl SerializeTupleStruct for SeqBuilder {
     type Error = SerError;
 
     fn serialize_field<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
-        self.items.push(value.serialize(OrderedSerializer)?);
+        self.items.push(value.serialize(OrderedSerializer {
+            exact_floats: self.exact_floats,
+        })?);
         Ok(())
     }
 
@@ -573,6 +620,7 @@ impl SerializeTupleStruct for SeqBuilder {
 struct TupleVariantBuilder {
     variant: String,
     items: Vec<OrderedJson>,
+    exact_floats: bool,
 }
 
 impl SerializeTupleVariant for TupleVariantBuilder {
@@ -580,7 +628,9 @@ impl SerializeTupleVariant for TupleVariantBuilder {
     type Error = SerError;
 
     fn serialize_field<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
-        self.items.push(value.serialize(OrderedSerializer)?);
+        self.items.push(value.serialize(OrderedSerializer {
+            exact_floats: self.exact_floats,
+        })?);
         Ok(())
     }
 
@@ -595,6 +645,7 @@ impl SerializeTupleVariant for TupleVariantBuilder {
 struct MapBuilder {
     entries: Vec<(String, OrderedJson)>,
     next_key: Option<String>,
+    exact_floats: bool,
 }
 
 impl SerializeMap for MapBuilder {
@@ -602,7 +653,9 @@ impl SerializeMap for MapBuilder {
     type Error = SerError;
 
     fn serialize_key<T: ?Sized + Serialize>(&mut self, key: &T) -> Result<(), Self::Error> {
-        match key.serialize(OrderedSerializer)? {
+        match key.serialize(OrderedSerializer {
+            exact_floats: false,
+        })? {
             OrderedJson::String(s) => {
                 self.next_key = Some(s);
                 Ok(())
@@ -618,7 +671,10 @@ impl SerializeMap for MapBuilder {
             .next_key
             .take()
             .ok_or_else(|| SerError("serialize_value called before serialize_key".into()))?;
-        let val = value.serialize(OrderedSerializer)?;
+        let exact = self.exact_floats || preserves_exact_floats(&key);
+        let val = value.serialize(OrderedSerializer {
+            exact_floats: exact,
+        })?;
         self.entries.push((key, val));
         Ok(())
     }
@@ -637,7 +693,10 @@ impl SerializeStruct for MapBuilder {
         key: &'static str,
         value: &T,
     ) -> Result<(), Self::Error> {
-        let val = value.serialize(OrderedSerializer)?;
+        let exact = self.exact_floats || preserves_exact_floats(key);
+        let val = value.serialize(OrderedSerializer {
+            exact_floats: exact,
+        })?;
         self.entries.push((key.to_owned(), val));
         Ok(())
     }
@@ -650,6 +709,7 @@ impl SerializeStruct for MapBuilder {
 struct StructVariantBuilder {
     variant: String,
     entries: Vec<(String, OrderedJson)>,
+    exact_floats: bool,
 }
 
 impl SerializeStructVariant for StructVariantBuilder {
@@ -661,7 +721,10 @@ impl SerializeStructVariant for StructVariantBuilder {
         key: &'static str,
         value: &T,
     ) -> Result<(), Self::Error> {
-        let val = value.serialize(OrderedSerializer)?;
+        let exact = self.exact_floats || preserves_exact_floats(key);
+        let val = value.serialize(OrderedSerializer {
+            exact_floats: exact,
+        })?;
         self.entries.push((key.to_owned(), val));
         Ok(())
     }

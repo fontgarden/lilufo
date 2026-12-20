@@ -645,6 +645,42 @@
           ]
         },
         {
+          "description": "Create or update a decomposed `VARC` component by `component.id`.",
+          "type": "object",
+          "properties": {
+            "component": {
+              "$ref": "#/$defs/VarcComponent"
+            },
+            "op": {
+              "type": "string",
+              "const": "set_component"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "component"
+          ]
+        },
+        {
+          "description": "Create or update a glyph HOI trajectory by `trajectory.id`.",
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "set_trajectory"
+            },
+            "trajectory": {
+              "$ref": "#/$defs/Trajectory"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "trajectory"
+          ]
+        },
+        {
           "description": "Snap cubic handles of a contour to satisfy declared `\"tangent\": \"h\" | \"v\"` constraints.",
           "type": "object",
           "properties": {
@@ -756,6 +792,12 @@
           ]
         },
         "sample_text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "trademark": {
           "type": [
             "string",
             "null"
@@ -956,12 +998,20 @@
       ]
     },
     "FvarAxisBaseline": {
-      "description": "Locked `fvar` axis range contract for variable production binaries.",
+      "description": "Locked `fvar` axis range and flags contract for variable production binaries.",
       "type": "object",
       "properties": {
         "default": {
           "type": "number",
           "format": "double"
+        },
+        "flags": {
+          "description": "OpenType `fvar` axis flags (`0x0001` = `HIDDEN_AXIS`).",
+          "type": "integer",
+          "format": "uint16",
+          "default": 0,
+          "maximum": 65535,
+          "minimum": 0
         },
         "max": {
           "type": "number",
@@ -1442,7 +1492,7 @@
       "type": "object",
       "properties": {
         "copyright": {
-          "description": "Copyright notice.",
+          "description": "Copyright notice (`name` ID 0).",
           "type": [
             "string",
             "null"
@@ -1456,8 +1506,22 @@
           }
         },
         "spdx": {
-          "description": "SPDX license identifier (for example `\"OFL-1.1\"`, `\"Apache-2.0\"`).",
+          "description": "SPDX license identifier (for example `\"OFL-1.1\"`, `\"Apache-2.0\"`, `\"UNSPECIFIED\"`).",
           "type": "string"
+        },
+        "text": {
+          "description": "Optional verbatim license description (`name` ID 13 / `openTypeNameLicense`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "description": "Optional verbatim license URL (`name` ID 14 / `openTypeNameLicenseURL`).",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -1736,10 +1800,20 @@
           "default": {}
         },
         "fvar_axes": {
-          "description": "Optional locked `fvar` variable axis ranges.",
+          "description": "Optional locked `fvar` variable axis inventory (exact order, ranges, and flags).",
           "type": "array",
           "items": {
             "$ref": "#/$defs/FvarAxisBaseline"
+          }
+        },
+        "gdef_classes": {
+          "description": "Optional locked semantic `GDEF` glyph class map (`glyph_name -> class 1..4`).",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0
           }
         },
         "glyph_bboxes": {
@@ -1756,7 +1830,7 @@
           }
         },
         "names": {
-          "description": "Optional locked OpenType `name` IDs (`\"1\"`, `\"2\"`, `\"4\"`, `\"6\"`, `\"16\"`, `\"17\"`) preventing CSS/OS mismatch.",
+          "description": "Optional locked OpenType `name` IDs (`\"1\"`, `\"2\"`, `\"4\"`, `\"6\"`, `\"7\"`, `\"13\"`, `\"14\"`, `\"16\"`, `\"17\"`).",
           "type": "object",
           "additionalProperties": {
             "type": "string"
@@ -1786,7 +1860,7 @@
           }
         },
         "stat_digest": {
-          "description": "Optional SHA-256 digest of the canonical `STAT` table specification.",
+          "description": "Optional SHA-256 digest of the canonical `STAT` table semantic specification.",
           "type": [
             "string",
             "null"
@@ -1805,6 +1879,16 @@
           "additionalProperties": {
             "$ref": "#/$defs/VerticalMetrics"
           }
+        },
+        "upm": {
+          "description": "Optional locked `head.unitsPerEm` (prevents em-scale reflow bugs when unscaled units match).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
         },
         "vertical_metrics": {
           "$ref": "#/$defs/VerticalMetrics"
@@ -2113,6 +2197,13 @@
             },
             {
               "type": "string",
+              "not": {
+                "enum": [
+                  "Z",
+                  "ZC",
+                  "ZQ"
+                ]
+              },
               "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
             },
             {
@@ -2168,6 +2259,13 @@
             },
             {
               "type": "string",
+              "not": {
+                "enum": [
+                  "Z",
+                  "ZC",
+                  "ZQ"
+                ]
+              },
               "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
             },
             {
@@ -2293,7 +2391,28 @@
             },
             {
               "type": "string",
+              "not": {
+                "enum": [
+                  "Z",
+                  "ZC",
+                  "ZQ"
+                ]
+              },
               "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+            },
+            {
+              "type": "array",
+              "items": false,
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ]
             },
             {
               "type": "array",
@@ -2409,6 +2528,13 @@
             },
             {
               "type": "string",
+              "not": {
+                "enum": [
+                  "Z",
+                  "ZC",
+                  "ZQ"
+                ]
+              },
               "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
             },
             {
@@ -2437,6 +2563,15 @@
       "description": "One expected HarfBuzz/HarfRust shaped glyph position.",
       "type": "object",
       "properties": {
+        "cluster": {
+          "description": "Optional HarfBuzz cluster index (`info.cluster`) for cluster-boundary parity.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
         "glyph": {
           "type": "string"
         },
@@ -2476,6 +2611,13 @@
             "format": "double"
           }
         },
+        "direction": {
+          "description": "Optional explicit direction (`\"ltr\"`, `\"rtl\"`, `\"ttb\"`, `\"btt\"`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "expected": {
           "type": "array",
           "items": {
@@ -2490,6 +2632,20 @@
         },
         "id": {
           "type": "string"
+        },
+        "language": {
+          "description": "Optional explicit BCP-47 language tag (`\"en\"`, `\"ar\"`, `\"tr\"`, `\"vi\"`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "script": {
+          "description": "Optional explicit ISO 15924 / OpenType script tag (`\"Latn\"`, `\"Arab\"`, `\"Deva\"`).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "text": {
           "type": "string"
