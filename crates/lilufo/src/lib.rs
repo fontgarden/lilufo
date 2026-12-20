@@ -618,4 +618,61 @@ mod tests {
             at_qtr.contours[0].nodes["right"][1]
         );
     }
+
+    #[test]
+    fn explicit_in_out_handle_trajectories_validate_and_evaluate() {
+        let mut doc = sample_doc();
+        let g = doc.glyphs.get_mut("o").unwrap();
+        g.trajectories = vec![Trajectory {
+            id: "explicit_handles".into(),
+            axis: "wght".into(),
+            span: [
+                LocationSpec::Bookmark("@regular".into()),
+                LocationSpec::Bookmark("@bold".into()),
+            ],
+            support: BTreeMap::new(),
+            targets: vec![],
+            frame: TrajectoryFrame::Chord,
+            handle_policy: HandlePolicy::Explicit,
+            curve: TrajectoryCurve::CubicBezier {
+                controls: BTreeMap::from([
+                    ("outer.right".into(), [[0.33, 0.0], [0.67, 0.0]]),
+                    ("outer.right.in".into(), [[0.33, 24.0], [0.67, 24.0]]),
+                    ("outer.right.out".into(), [[0.33, -24.0], [0.67, -24.0]]),
+                ]),
+            },
+            timing: TrajectoryTiming::Linear,
+            join_lower: None,
+            join_upper: None,
+            suspended: None,
+        }];
+        let report = validate(&doc);
+        assert!(
+            report.ok,
+            "expected valid explicit handle trajectory: {:?}",
+            report.diagnostics
+        );
+
+        let mid = evaluate_glyph(
+            &doc,
+            None,
+            "o",
+            &BTreeMap::from([("wght".into(), 550.0), ("opsz".into(), 14.0)]),
+        )
+        .expect("eval explicit handle mid");
+        // On-curve node stays on linear midpoint [556, 264] (zero perpendicular offset).
+        assert!((mid.contours[0].nodes["right"][1] - 264.0).abs() < 1e-6);
+        // Incoming handle (outer.right c2: [536,104]->[576,104]) bends +y by ~18u.
+        let right_in = mid.contour_rows["outer"]["right"][1];
+        assert!(
+            right_in[1] > 118.0,
+            "expected outer.right.in to curve upward from 104, got {right_in:?}"
+        );
+        // Outgoing handle (outer.top c1: [536,424]->[576,424]) bends -y by ~18u.
+        let right_out = mid.contour_rows["outer"]["top"][0];
+        assert!(
+            right_out[1] < 410.0,
+            "expected outer.right.out to curve downward from 424, got {right_out:?}"
+        );
+    }
 }

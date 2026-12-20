@@ -686,8 +686,8 @@ fn evaluate_glyph_inner(
 
         let eval_p0 = evaluate_linear_glyph(glyph, axes, &loc_lower)?;
         let eval_p1 = evaluate_linear_glyph(glyph, axes, &loc_upper)?;
-        let base_p0 = collect_target_positions(&eval_p0);
-        let base_p1 = collect_target_positions(&eval_p1);
+        let base_p0 = collect_target_positions(&glyph.origin.contours, &eval_p0);
+        let base_p1 = collect_target_positions(&glyph.origin.contours, &eval_p1);
 
         match &traj.curve {
             TrajectoryCurve::QuadraticBezier { controls } => {
@@ -849,11 +849,62 @@ fn evaluate_linear_glyph(
     evaluate_glyph_inner(&temp, axes, at)
 }
 
-fn collect_target_positions(eval: &EvaluatedGlyph) -> BTreeMap<String, [f64; 2]> {
+pub(crate) fn collect_target_positions(
+    contours: &[Contour],
+    eval: &EvaluatedGlyph,
+) -> BTreeMap<String, [f64; 2]> {
     let mut map = BTreeMap::new();
     for contour in &eval.contours {
         for (nid, pos) in &contour.nodes {
             map.insert(format!("{}.{nid}", contour.id), *pos);
+        }
+    }
+    for contour in contours {
+        let Some(rows) = eval.contour_rows.get(&contour.id) else {
+            continue;
+        };
+        for (seg_idx, seg) in contour.segments.iter().enumerate() {
+            let Some((nid, _)) = seg.on_curve() else {
+                continue;
+            };
+            match seg {
+                Segment::Cubic { .. } => {
+                    if let Some(pts) = rows.get(nid)
+                        && pts.len() == 3
+                    {
+                        map.insert(format!("{}.{nid}.in", contour.id), pts[1]);
+                    }
+                }
+                Segment::Move { .. } => {
+                    if let Some(Segment::Close { controls }) = contour.segments.last()
+                        && controls.len() == 2
+                        && let Some(pts) = rows.get("Z")
+                        && pts.len() == 2
+                    {
+                        map.insert(format!("{}.{nid}.in", contour.id), pts[1]);
+                    }
+                }
+                _ => {}
+            }
+            if let Some(next) = contour.segments.get(seg_idx + 1) {
+                match next {
+                    Segment::Cubic { id, .. } => {
+                        if let Some(pts) = rows.get(id.as_str())
+                            && pts.len() == 3
+                        {
+                            map.insert(format!("{}.{nid}.out", contour.id), pts[0]);
+                        }
+                    }
+                    Segment::Close { controls } if controls.len() == 2 => {
+                        if let Some(pts) = rows.get("Z")
+                            && pts.len() == 2
+                        {
+                            map.insert(format!("{}.{nid}.out", contour.id), pts[0]);
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
     }
     for (aname, pos) in &eval.anchors {
@@ -869,7 +920,7 @@ fn expand_target_keys(pattern: &str, positions: &BTreeMap<String, [f64; 2]>) -> 
     if let Some(prefix) = pattern.strip_suffix('*') {
         positions
             .keys()
-            .filter(|k| k.starts_with(prefix))
+            .filter(|k| k.starts_with(prefix) && !k.ends_with(".in") && !k.ends_with(".out"))
             .cloned()
             .collect()
     } else {

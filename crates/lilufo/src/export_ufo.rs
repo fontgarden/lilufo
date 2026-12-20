@@ -10,8 +10,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::evaluate::{
-    EvaluatedGlyph, evaluate_glyph, evaluate_kerning, missing_orthogonal_brackets,
-    normalize_location,
+    EvaluatedGlyph, collect_target_positions, evaluate_glyph, evaluate_kerning,
+    missing_orthogonal_brackets, normalize_location,
 };
 use crate::model::hoi::{
     HandlePolicy, TrajectoryCurve, TrajectoryFrame, TrajectoryTiming, chord_to_world,
@@ -502,18 +502,8 @@ fn estimate_trajectory_segments(
     let e0 = evaluate_glyph(doc, Some(style_key), gname, &l0)?;
     let e1 = evaluate_glyph(doc, Some(style_key), gname, &l1)?;
 
-    let mut p0_map = BTreeMap::new();
-    let mut p1_map = BTreeMap::new();
-    for c in &e0.contours {
-        for (nid, pos) in &c.nodes {
-            p0_map.insert(format!("{}.{nid}", c.id), *pos);
-        }
-    }
-    for c in &e1.contours {
-        for (nid, pos) in &c.nodes {
-            p1_map.insert(format!("{}.{nid}", c.id), *pos);
-        }
-    }
+    let p0_map = collect_target_positions(&glyph.origin.contours, &e0);
+    let p1_map = collect_target_positions(&glyph.origin.contours, &e1);
 
     let mut worst = 2usize;
     match &traj.curve {
@@ -725,24 +715,8 @@ fn evaluate_polynomial_master(
         let e0 = evaluate_glyph(eval_doc, None, gname, &loc0)?;
         let e1 = evaluate_glyph(eval_doc, None, gname, &loc1)?;
 
-        let mut p0_nodes = BTreeMap::new();
-        let mut p1_nodes = BTreeMap::new();
-        for c in &e0.contours {
-            for (nid, pos) in &c.nodes {
-                p0_nodes.insert(format!("{}.{nid}", c.id), *pos);
-            }
-        }
-        for c in &e1.contours {
-            for (nid, pos) in &c.nodes {
-                p1_nodes.insert(format!("{}.{nid}", c.id), *pos);
-            }
-        }
-        for (aname, pos) in &e0.anchors {
-            p0_nodes.insert(format!("anchor:{aname}"), *pos);
-        }
-        for (aname, pos) in &e1.anchors {
-            p1_nodes.insert(format!("anchor:{aname}"), *pos);
-        }
+        let p0_nodes = collect_target_positions(&glyph.origin.contours, &e0);
+        let p1_nodes = collect_target_positions(&glyph.origin.contours, &e1);
 
         match &traj.curve {
             TrajectoryCurve::QuadraticBezier { controls } => {

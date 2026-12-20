@@ -506,7 +506,11 @@ fn check_traj_target(
         }
         return;
     }
-    if !target.contains('*') && !node_addresses.contains(target) {
+    let base_target = target
+        .strip_suffix(".in")
+        .or_else(|| target.strip_suffix(".out"))
+        .unwrap_or(target);
+    if !base_target.contains('*') && !node_addresses.contains(base_target) {
         report.error(
             "unknown_trajectory_node",
             tpath,
