@@ -150,6 +150,9 @@ pub struct StyleInfo {
     pub caret_offset: Option<i16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub os2_fs_type: Option<u16>,
+    /// Authored `OS/2.fsSelection` bit indices (for example `[7, 8]` for `USE_TYPO_METRICS` + `WWS`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub os2_selection: Vec<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub os2_weight_class: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

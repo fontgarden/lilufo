@@ -1,0 +1,49 @@
+# Stage-1 Google Fonts `gftools-builder` recipe for a `.lilufo/` font source
+# (verified live with gftools-builder 0.10.8, fontc 2.0.1, fontTools 4.68.0).
+#
+# Run from the repository root with a fixed `SOURCE_DATE_EPOCH` for 19/19
+# bit-for-bit reproducible OpenType tables:
+#
+#   SOURCE_DATE_EPOCH=1700000000 gftools-builder sources/config.yaml
+#
+# Pipeline (4 Ninja steps):
+#   1. Lower `Inter.lilufo/` -> DesignSpace 5 + UFO 3 via `lilufo export-designspace`
+#   2. Compile the variable `.ttf` via `fontc` (matching the production compiler)
+#   3. Gate the output against `proofs/production-baseline.json` via `lilufo verify`
+#   4. Compress the verified `.ttf` to `.woff2` (automatically gated behind step 3)
+#
+# Operational notes:
+# - Keep `- source:` and `- operation:` as SEPARATE YAML list items; combining them
+#   in one mapping silently skips the operation in `gftools/builder/__init__.py`.
+# - Invoke `fontc` via `operation: exec` under standard `gftools-builder` instead of
+#   passing `--experimental-fontc`, which hits `KeyError: 'sources'` on pure `recipe:`
+#   configs (`gftools/builder/fontc.py:112`).
+# - `gftools-fix-font`: For dormant Google Fonts whose baseline was captured from an
+#   already-`gftools-fix-font`-processed served binary, uncomment `- operation: fix`
+#   directly before `- postprocess: exec` (`lilufo verify`).
+# - Ninja directory-mtime nuance: Ninja tracks only the top-level directory mtime of
+#   `Inter.lilufo`. Editing a nested shard such as `Inter.lilufo/glyphs/punct-symbols.json`
+#   updates `glyphs/`, not `Inter.lilufo/`. Clean CI checkouts always rebuild from
+#   scratch; for local incremental edits, either remove `sources/build/ds` before
+#   re-running or list watched shard files explicitly under `needs:`.
+
+cleanUp: false
+recipe:
+  build/ds/Inter.designspace:
+    - source: Inter.lilufo
+    - operation: exec
+      exe: lilufo
+      args: export-designspace $in --out build/ds
+  ../fonts/variable/Inter[opsz,wght].ttf:
+    - source: build/ds/Inter.designspace
+    - operation: exec
+      exe: fontc
+      args: $in --output-file $out --build-dir build/fontc
+    # Uncomment for dormant catalog fonts whose baseline was captured after gftools-fix-font:
+    # - operation: fix
+    - postprocess: exec
+      exe: lilufo
+      args: verify $in --baseline ../proofs/production-baseline.json --tolerance 0 --allow-added-codepoints U+20C1
+  ../fonts/webfonts/Inter[opsz,wght].woff2:
+    - source: ../fonts/variable/Inter[opsz,wght].ttf
+    - operation: compress

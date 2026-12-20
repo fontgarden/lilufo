@@ -613,6 +613,18 @@ pub fn evaluate_glyph(
     glyph_name: &str,
     at: &CoordMap,
 ) -> Result<EvaluatedGlyph, String> {
+    evaluate_glyph_with_options(doc, style_name, glyph_name, at, true)
+}
+
+/// Evaluate a glyph at user-space coordinates `at`, optionally skipping HOI nonlinear deviations
+/// (`trajectories` and `hoi_pass_through` splines) when `apply_hoi` is `false`.
+pub fn evaluate_glyph_with_options(
+    doc: &Document,
+    style_name: Option<&str>,
+    glyph_name: &str,
+    at: &CoordMap,
+    apply_hoi: bool,
+) -> Result<EvaluatedGlyph, String> {
     let entries = doc.style_entries();
     let (_, style_info, _, glyphs) = match style_name {
         Some(want) => entries
@@ -628,7 +640,7 @@ pub fn evaluate_glyph(
         .get(glyph_name)
         .ok_or_else(|| format!("glyph {glyph_name:?} not found"))?;
     let active_axes = style_info.axes.as_ref().or(doc.axes.as_ref());
-    evaluate_glyph_inner(glyph, active_axes, at)
+    evaluate_glyph_inner(glyph, active_axes, at, apply_hoi)
 }
 
 /// Evaluate a directional kerning table at user-space coordinates `at`.
@@ -735,6 +747,7 @@ fn evaluate_glyph_inner(
     glyph: &Glyph,
     axes: Option<&AxesDocument>,
     at: &CoordMap,
+    apply_hoi: bool,
 ) -> Result<EvaluatedGlyph, String> {
     // Stage 1: Default completion.
     let origin_loc = glyph.origin.at.resolve(axes)?;
@@ -752,7 +765,7 @@ fn evaluate_glyph_inner(
         None => raw_query,
     };
 
-    evaluate_glyph_at_effective(glyph, axes, &query, true)
+    evaluate_glyph_at_effective(glyph, axes, &query, apply_hoi)
 }
 
 /// Pure field evaluator on an already-coupled effective location `query` (never reapplies `avar2`).
@@ -908,10 +921,11 @@ pub(crate) fn evaluate_glyph_at_effective(
 
     // Stage 5b: Smooth `hoi_pass_through` Catmull-Rom cubic Hermite nonlinear deviation
     // across ordered 1D/multi-axis knot chains containing one or more `HoiPassThrough` full samples.
-    let has_pass_through = glyph
-        .samples
-        .iter()
-        .any(|s| s.interpolation == SampleInterpolation::HoiPassThrough);
+    let has_pass_through = apply_hoi
+        && glyph
+            .samples
+            .iter()
+            .any(|s| s.interpolation == SampleInterpolation::HoiPassThrough);
     if has_pass_through {
         apply_hoi_pass_through(
             glyph,

@@ -156,8 +156,8 @@ pub enum OutlineFormat {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum VarcMode {
-    #[default]
     Native,
+    #[default]
     Flatten,
 }
 
@@ -193,6 +193,12 @@ pub struct CompilePolicy {
     pub autohint: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subset_imports: Vec<Value>,
+    /// Build-affecting `com.github.googlei18n.ufo2ft.filters` (such as `propagateAnchors`, `eraseOpenCorners`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ufo2ft_filters: Vec<Value>,
+    /// Build-affecting `com.github.googlei18n.ufo2ft.featureWriters`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub feature_writers: Vec<Value>,
 }
 
 /// Content-addressed pointer to an external binary asset (specimen scan, neural weights).

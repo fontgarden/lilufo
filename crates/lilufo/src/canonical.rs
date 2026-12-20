@@ -372,7 +372,13 @@ struct OrderedSerializer {
 fn preserves_exact_floats(key: &str) -> bool {
     matches!(
         key,
-        "extensions" | "migrated_vendor_data" | "affine" | "scale" | "skew"
+        "extensions"
+            | "migrated_vendor_data"
+            | "affine"
+            | "scale"
+            | "skew"
+            | "ufo2ft_filters"
+            | "feature_writers"
     )
 }
 

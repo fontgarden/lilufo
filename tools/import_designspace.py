@@ -9,6 +9,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import math
 import re
@@ -22,6 +23,14 @@ from typing import Any
 from fontTools.designspaceLib import DesignSpaceDocument
 from fontTools.pens.recordingPen import RecordingPointPen
 from fontTools.ufoLib import UFOReader
+
+
+class LossyImportError(ValueError):
+    """Raised in strict mode when one or more build-affecting losses are detected."""
+
+    def __init__(self, message: str, loss_report: dict[str, Any]) -> None:
+        super().__init__(message)
+        self.loss_report = loss_report
 
 
 def clean_num(v: float) -> int | float:
@@ -258,13 +267,15 @@ def clean_exact_scalar(v: float) -> int | float:
 
 
 def json_safe(obj: Any) -> Any:
-    """Convert plistlib objects (bytes, datetime, tuples) cleanly into JSON-serializable values."""
+    """Convert plistlib objects (bytes, datetime, tuples, sets) cleanly into JSON-serializable values."""
     if obj is None or isinstance(obj, (bool, int, float, str)):
         return obj
     if isinstance(obj, bytes):
         return obj.hex()
     if isinstance(obj, (list, tuple)):
         return [json_safe(x) for x in obj]
+    if isinstance(obj, (set, frozenset)):
+        return [json_safe(x) for x in sorted(obj, key=str)]
     if isinstance(obj, dict):
         return {str(k): json_safe(v) for k, v in obj.items()}
     return str(obj)
@@ -340,6 +351,14 @@ def collect_fea_includes(
         collect_fea_includes(text, [found.parent, *search_roots], collected)
 
 
+_UNI_NAME_RE = re.compile(r"^uni([0-9A-Fa-f]{4})+$")
+_U_NAME_RE = re.compile(r"^u([0-9A-Fa-f]{4,6})$")
+
+_HARMLESS_UFO2FT_KEYS = {
+    "com.github.googlei18n.ufo2ft.debug",
+}
+
+
 def infer_script_from_cp(cp: int) -> str | None:
     if (
         0x0041 <= cp <= 0x02AF
@@ -355,20 +374,57 @@ def infer_script_from_cp(cp: int) -> str | None:
         return "grek"
     if 0x0400 <= cp <= 0x052F or 0x2DE0 <= cp <= 0x2DFF or 0xA640 <= cp <= 0xA69F:
         return "cyrl"
-    if 0x0590 <= cp <= 0x05FF:
+    if 0x0530 <= cp <= 0x058F:
+        return "armn"
+    if 0x0590 <= cp <= 0x05FF or 0xFB1D <= cp <= 0xFB4F:
         return "hebr"
     if (
         0x0600 <= cp <= 0x06FF
         or 0x0750 <= cp <= 0x077F
+        or 0x0870 <= cp <= 0x089F
         or 0x08A0 <= cp <= 0x08FF
         or 0xFB50 <= cp <= 0xFDFF
         or 0xFE70 <= cp <= 0xFEFF
     ):
         return "arab"
-    if 0x0900 <= cp <= 0x097F:
+    if (
+        0x0900 <= cp <= 0x097F
+        or 0x1CD0 <= cp <= 0x1CFF
+        or 0xA8E0 <= cp <= 0xA8FF
+    ):
         return "deva"
+    if 0x0980 <= cp <= 0x09FF:
+        return "beng"
+    if 0x0A00 <= cp <= 0x0A7F:
+        return "guru"
+    if 0x0A80 <= cp <= 0x0AFF:
+        return "gujr"
+    if 0x0B00 <= cp <= 0x0B7F:
+        return "orya"
+    if 0x0B80 <= cp <= 0x0BFF:
+        return "taml"
+    if 0x0C00 <= cp <= 0x0C7F:
+        return "telu"
+    if 0x0C80 <= cp <= 0x0CFF:
+        return "knda"
+    if 0x0D00 <= cp <= 0x0D7F:
+        return "mlym"
+    if 0x0D80 <= cp <= 0x0DFF:
+        return "sinh"
     if 0x0E00 <= cp <= 0x0E7F:
         return "thai"
+    if 0x0E80 <= cp <= 0x0EFF:
+        return "laoo"
+    if 0x0F00 <= cp <= 0x0FFF:
+        return "tibt"
+    if 0x1000 <= cp <= 0x109F:
+        return "mymr"
+    if 0x10A0 <= cp <= 0x10FF:
+        return "geor"
+    if 0x1200 <= cp <= 0x139F:
+        return "ethi"
+    if 0x1780 <= cp <= 0x17FF:
+        return "khmr"
     if 0x3040 <= cp <= 0x30FF:
         return "hrkt"
     if 0x1100 <= cp <= 0x11FF or 0x3130 <= cp <= 0x318F or 0xAC00 <= cp <= 0xD7AF:
@@ -376,6 +432,62 @@ def infer_script_from_cp(cp: int) -> str | None:
     if 0x3400 <= cp <= 0x4DBF or 0x4E00 <= cp <= 0x9FFF:
         return "hani"
     return None
+
+
+def infer_script_from_name(base: str) -> str | None:
+    """Infer an ISO 15924 lowercase script tag from an unencoded glyph base name."""
+    if len(base) >= 3 and base.startswith("dv") and (base[2].isupper() or base[2].isdigit()):
+        return "deva"
+    low = base.lower()
+    for suffix, script in (
+        ("deva", "deva"),
+        ("dv", "deva"),
+        ("arab", "arab"),
+        ("ar", "arab"),
+        ("persian", "arab"),
+        ("farsi", "arab"),
+        ("urdu", "arab"),
+        ("hebr", "hebr"),
+        ("hb", "hebr"),
+        ("beng", "beng"),
+        ("taml", "taml"),
+        ("telu", "telu"),
+        ("knda", "knda"),
+        ("mlym", "mlym"),
+        ("gujr", "gujr"),
+        ("guru", "guru"),
+        ("orya", "orya"),
+        ("sinh", "sinh"),
+        ("thai", "thai"),
+        ("laoo", "laoo"),
+        ("tibt", "tibt"),
+        ("mymr", "mymr"),
+        ("geor", "geor"),
+        ("ethi", "ethi"),
+        ("khmr", "khmr"),
+        ("armn", "armn"),
+        ("cyrl", "cyrl"),
+        ("cy", "cyrl"),
+        ("grek", "grek"),
+    ):
+        if low.endswith(f"-{suffix}") or f"-{suffix}_" in low:
+            return script
+    if "cyrillic" in low:
+        return "cyrl"
+    if "greek" in low:
+        return "grek"
+    if _UNI_NAME_RE.match(base):
+        return infer_script_from_cp(int(base[3:7], 16))
+    m_u = _U_NAME_RE.match(base)
+    if m_u:
+        return infer_script_from_cp(int(m_u.group(1), 16))
+    return None
+
+
+def is_sparse_source(src: Any) -> bool:
+    """Return True when a DesignSpace source targets a non-default UFO layer."""
+    layer = getattr(src, "layerName", None)
+    return bool(layer) and layer != "public.default"
 
 
 def extract_hinting(info: Any) -> dict[str, Any] | None:
@@ -472,31 +584,46 @@ def import_designspace(
 
     bookmarks: dict[str, Any] = {}
     source_bookmarks: list[tuple[Any, str]] = []
+    sparse_bookmarks: set[str] = set()
     for src in ds.sources:
         bname = slugify(src.styleName or src.name or Path(src.filename).stem)
         if bname in bookmarks:
             bname = f"{bname}_{len(bookmarks)}"
+        sparse = is_sparse_source(src)
         bookmarks[bname] = {
             "at": loc_to_user_coords(src.location),
-            "coverage": "full",
+            "coverage": "sparse" if sparse else "full",
         }
+        if sparse:
+            sparse_bookmarks.add(bname)
         source_bookmarks.append((src, bname))
 
     default_bookmark = next(
-        bname for src, bname in source_bookmarks if src.filename == default_source.filename
+        (bname for src, bname in source_bookmarks if src is default_source),
+        None,
     )
-
-    instances = []
-    for inst in ds.instances:
-        instances.append(
-            {
-                "name": inst.styleName or inst.name,
-                "at": loc_to_user_coords(inst.location),
-            }
+    if default_bookmark is None:
+        default_layer = getattr(default_source, "layerName", None)
+        default_bookmark = next(
+            bname
+            for src, bname in source_bookmarks
+            if src.filename == default_source.filename
+            and getattr(src, "layerName", None) == default_layer
         )
 
     # 2. Font metadata (`font.json`) + `style.json`.
     family_name = getattr(info, "familyName", None) or default_source.familyName or ds_path.stem
+
+    instances = []
+    for inst in ds.instances:
+        inst_obj: dict[str, Any] = {
+            "name": inst.styleName or inst.name,
+            "at": loc_to_user_coords(inst.location),
+        }
+        inst_family = getattr(inst, "familyName", None)
+        if inst_family and inst_family != family_name:
+            inst_obj["family_name"] = str(inst_family)
+        instances.append(inst_obj)
     upm = int(round(getattr(info, "unitsPerEm", 1000)))
     ver_major = int(getattr(info, "versionMajor", 1))
     ver_minor = int(getattr(info, "versionMinor", 0))
@@ -600,6 +727,36 @@ def import_designspace(
             "axis_values": stat_axis_values,
         }
 
+    # Preserve build-affecting `ufo2ft` filters & featureWriters in `compile_policy`.
+    ufo2ft_filters_key = "com.github.googlei18n.ufo2ft.filters"
+    ufo2ft_writers_key = "com.github.googlei18n.ufo2ft.featureWriters"
+    if ufo2ft_filters_key in lib:
+        raw_filters = json_safe(lib[ufo2ft_filters_key])
+        if raw_filters:
+            font_obj["compile_policy"]["ufo2ft_filters"] = raw_filters
+            loss_entries.append(
+                {
+                    "source_path": f"{default_source.filename}/lib.plist#{ufo2ft_filters_key}",
+                    "destination": "font.json#compile_policy.ufo2ft_filters",
+                    "disposition": "preserved_in_compile_policy",
+                    "build_consequence": "none",
+                    "detail": "preserved ufo2ft filters in compile_policy.ufo2ft_filters",
+                }
+            )
+    if ufo2ft_writers_key in lib:
+        raw_writers = json_safe(lib[ufo2ft_writers_key])
+        if raw_writers:
+            font_obj["compile_policy"]["feature_writers"] = raw_writers
+            loss_entries.append(
+                {
+                    "source_path": f"{default_source.filename}/lib.plist#{ufo2ft_writers_key}",
+                    "destination": "font.json#compile_policy.feature_writers",
+                    "disposition": "preserved_in_compile_policy",
+                    "build_consequence": "none",
+                    "detail": "preserved ufo2ft featureWriters in compile_policy.feature_writers",
+                }
+            )
+
     # Archive ALL unmapped vendor lib keys into quarantined `migrated_vendor_data`.
     mapped_lib_keys = {
         "public.glyphOrder",
@@ -608,24 +765,42 @@ def import_designspace(
         "public.openTypeCategories",
         "public.skipExportGlyphs",
         "public.unicodeVariationSequences",
+        ufo2ft_filters_key,
+        ufo2ft_writers_key,
     }
     migrated: dict[str, Any] = {}
     for k, v in sorted(lib.items()):
         if k not in mapped_lib_keys:
             migrated[k] = json_safe(v)
-            loss_entries.append(
-                {
-                    "source_path": f"{default_source.filename}/lib.plist#{k}",
-                    "destination": f"font.json#migrated_vendor_data.{k}",
-                    "disposition": "archived_non_compiling",
-                    "build_consequence": "non_compiling_archive",
-                    "detail": "preserved verbatim in migrated_vendor_data",
-                }
+            is_unmapped_ufo2ft = (
+                k.startswith("com.github.googlei18n.ufo2ft.")
+                and k not in _HARMLESS_UFO2FT_KEYS
+                and not (k == "com.github.googlei18n.ufo2ft.useProductionNames" and v is True)
             )
+            if is_unmapped_ufo2ft:
+                loss_entries.append(
+                    {
+                        "source_path": f"{default_source.filename}/lib.plist#{k}",
+                        "destination": f"font.json#migrated_vendor_data.{k}",
+                        "disposition": "archived_unmapped_ufo2ft_key",
+                        "build_consequence": "build_affecting_loss",
+                        "detail": f"unmapped build-affecting ufo2ft key {k!r} archived in migrated_vendor_data",
+                    }
+                )
+            else:
+                loss_entries.append(
+                    {
+                        "source_path": f"{default_source.filename}/lib.plist#{k}",
+                        "destination": f"font.json#migrated_vendor_data.{k}",
+                        "disposition": "archived_non_compiling",
+                        "build_consequence": "non_compiling_archive",
+                        "detail": "preserved verbatim in migrated_vendor_data",
+                    }
+                )
     if migrated:
         font_obj["migrated_vendor_data"] = migrated
 
-    os2_sel = getattr(info, "openTypeOS2Selection", []) or []
+    os2_sel = sorted({int(b) for b in (getattr(info, "openTypeOS2Selection", None) or [])})
     typo_asc = int(getattr(info, "openTypeOS2TypoAscender", getattr(info, "ascender", 800)))
     typo_desc = int(getattr(info, "openTypeOS2TypoDescender", getattr(info, "descender", -200)))
     typo_gap = int(getattr(info, "openTypeOS2TypoLineGap", 0))
@@ -651,6 +826,8 @@ def import_designspace(
             "hhea_line_gap": hhea_gap,
         },
     }
+    if os2_sel:
+        style_obj["os2_selection"] = os2_sel
     for ufo_k, lil_k in [
         ("ascender", "ascender"),
         ("descender", "descender"),
@@ -691,9 +868,13 @@ def import_designspace(
         for src, bname in source_bookmarks
     }
 
-    # Capture per-master MVAR metric samples when vertical metrics vary across masters.
+    # Capture per-master MVAR metric samples when vertical metrics vary across full masters
+    # (never read parent UFO fontinfo.plist for sparse `<source layer="...">` layers).
+    full_source_bookmarks = [
+        (src, bname) for src, bname in source_bookmarks if bname not in sparse_bookmarks
+    ]
     metric_samples: list[dict[str, Any]] = []
-    for _, bname in source_bookmarks:
+    for _, bname in full_source_bookmarks:
         if bname == default_bookmark:
             continue
         m_info = type("Info", (), {})()
@@ -761,7 +942,7 @@ def import_designspace(
         return m1, m2
 
     def_g1, def_g2 = build_group_lookup(groups_raw)
-    for _, bname in source_bookmarks:
+    for _, bname in full_source_bookmarks:
         raw_k = readers[bname].readKerning()
         norm_k = {
             (normalize_kern_side(left), normalize_kern_side(right)): clean_num(val)
@@ -808,7 +989,7 @@ def import_designspace(
         left, right = pair_key
         resolved_map = {
             f"@{bname}": resolve_master_kern(bname, left, right)
-            for _, bname in source_bookmarks
+            for _, bname in full_source_bookmarks
         }
         # Preserve pair whenever non-zero anywhere OR explicitly authored as a glyph exception.
         is_exception = not (left.startswith("@") and right.startswith("@"))
@@ -936,8 +1117,6 @@ def import_designspace(
                         "detail": msg,
                     }
                 )
-                if not allow_lossy:
-                    raise ValueError(msg)
             else:
                 diff_comps = {
                     c["id"]: c
@@ -962,13 +1141,27 @@ def import_designspace(
                         "detail": msg,
                     }
                 )
-                if not allow_lossy:
-                    raise ValueError(msg)
             elif contour_schemas:
                 s_contours: dict[str, Any] = {}
                 any_contour_changed = False
                 for (cid, schema), c_pts in zip(contour_schemas, s_raw["contours"]):
-                    rows = extract_sample_contour_rows(c_pts, schema)
+                    try:
+                        rows = extract_sample_contour_rows(c_pts, schema)
+                    except ValueError as exc:
+                        msg = f"glyph {gname!r} master {bname!r} contour {cid!r}: {exc}"
+                        loss_entries.append(
+                            {
+                                "source_path": f"{bname}/{gname}.glif#contours.{cid}",
+                                "destination": f"glyphs/{gname}#samples.{bname}.contours.{cid}",
+                                "disposition": "incompatible_segment_arity",
+                                "build_consequence": "build_affecting_loss",
+                                "detail": msg,
+                            }
+                        )
+                        # Under --allow-lossy, skip the incompatible contour while retaining
+                        # origin rows so the remaining contours stay topologically valid.
+                        s_contours[cid] = copy.deepcopy(origin_rows_by_cid[cid])
+                        continue
                     s_contours[cid] = rows
                     if rows != origin_rows_by_cid[cid]:
                         any_contour_changed = True
@@ -998,12 +1191,12 @@ def import_designspace(
             base = gname.split(".", 1)[0]
             inferred_script = script_by_glyph.get(base)
             if inferred_script is None:
+                inferred_script = infer_script_from_name(base)
+            if inferred_script is None and "_" in base:
+                inferred_script = script_by_glyph.get(base.split("_", 1)[0])
+            if inferred_script is None:
                 low = base.lower()
-                if "cyrillic" in low or low.endswith("-cy"):
-                    inferred_script = "cyrl"
-                elif "greek" in low or low.endswith("-grek"):
-                    inferred_script = "grek"
-                elif low.endswith("comb") or low.endswith("cmb"):
+                if low.endswith("comb") or low.endswith("cmb"):
                     glyph_entry["category"] = "mark"
         if inferred_script is not None:
             glyph_entry["script"] = inferred_script
@@ -1018,6 +1211,98 @@ def import_designspace(
             glyph_entry["samples"] = samples_out
 
         glyphs_out[gname] = glyph_entry
+
+    # 4. Import DesignSpace `<rules>` (`rvrn` / `rclt` bracket substitutions) into `glyph.variants`.
+    axis_by_name = {a.name: a for a in ds.axes}
+    for r_idx, rule in enumerate(getattr(ds, "rules", None) or []):
+        rule_name = getattr(rule, "name", None) or f"rule_{r_idx}"
+        cond_sets = getattr(rule, "conditionSets", None) or []
+        subs = getattr(rule, "subs", None) or []
+        if len(cond_sets) != 1 or not cond_sets[0] or not subs:
+            loss_entries.append(
+                {
+                    "source_path": f"{ds_path.name}#rules/{rule_name}",
+                    "destination": "glyphs/*/variants",
+                    "disposition": "unmapped_designspace_rule",
+                    "build_consequence": "build_affecting_loss",
+                    "detail": (
+                        f"DesignSpace rule {rule_name!r} has {len(cond_sets)} conditionSet(s) "
+                        f"and {len(subs)} sub(s); cannot map cleanly to glyph.variants"
+                    ),
+                }
+            )
+            continue
+
+        when: dict[str, list[int | float]] = {}
+        cond_error: str | None = None
+        for cond in cond_sets[0]:
+            if isinstance(cond, dict):
+                ax_name = cond.get("name")
+                raw_min = cond.get("minimum")
+                raw_max = cond.get("maximum")
+            else:
+                ax_name = getattr(cond, "name", None)
+                raw_min = getattr(cond, "minimum", None)
+                raw_max = getattr(cond, "maximum", None)
+            ax = axis_by_name.get(ax_name)
+            if ax is None:
+                cond_error = f"DesignSpace rule {rule_name!r} references unknown axis {ax_name!r}"
+                break
+            u_min = (
+                clean_num(ax.minimum)
+                if raw_min is None
+                else clean_num(design_to_user(axis_maps[ax.name], float(raw_min)))
+            )
+            u_max = (
+                clean_num(ax.maximum)
+                if raw_max is None
+                else clean_num(design_to_user(axis_maps[ax.name], float(raw_max)))
+            )
+            when[ax.tag] = [u_min, u_max] if u_min <= u_max else [u_max, u_min]
+
+        if cond_error is not None or not when:
+            loss_entries.append(
+                {
+                    "source_path": f"{ds_path.name}#rules/{rule_name}",
+                    "destination": "glyphs/*/variants",
+                    "disposition": "unmapped_designspace_rule",
+                    "build_consequence": "build_affecting_loss",
+                    "detail": cond_error or f"DesignSpace rule {rule_name!r} has empty condition box",
+                }
+            )
+            continue
+
+        for src_glyph, dst_glyph in subs:
+            if src_glyph not in glyphs_out or dst_glyph not in glyphs_out:
+                loss_entries.append(
+                    {
+                        "source_path": f"{ds_path.name}#rules/{rule_name}/{src_glyph}->{dst_glyph}",
+                        "destination": f"glyphs/{src_glyph}#variants",
+                        "disposition": "unmapped_designspace_rule",
+                        "build_consequence": "build_affecting_loss",
+                        "detail": (
+                            f"DesignSpace rule {rule_name!r} substitution {src_glyph!r} -> {dst_glyph!r} "
+                            f"references glyph missing from default master"
+                        ),
+                    }
+                )
+                continue
+            if dst_glyph.startswith(f"{src_glyph}."):
+                vid = dst_glyph.removeprefix(f"{src_glyph}.")
+            else:
+                vid = slugify(f"{rule_name}_{dst_glyph}")
+            existing_ids = {v["id"] for v in glyphs_out[src_glyph].get("variants", [])}
+            if vid in existing_ids:
+                vid = f"{vid}_{len(existing_ids)}"
+            dst_entry = glyphs_out[dst_glyph]
+            variant_obj: dict[str, Any] = {
+                "id": vid,
+                "when": dict(when),
+                "origin": copy.deepcopy(dst_entry["origin"]),
+            }
+            if dst_entry.get("samples"):
+                variant_obj["samples"] = copy.deepcopy(dst_entry["samples"])
+            glyphs_out[src_glyph].setdefault("variants", []).append(variant_obj)
 
     doc: dict[str, Any] = {
         "font": font_obj,
@@ -1043,15 +1328,23 @@ def import_designspace(
             fea_doc["includes"] = fea_includes
         doc["features"] = fea_doc
 
+    build_loss_entries = [
+        e for e in loss_entries if e["build_consequence"] == "build_affecting_loss"
+    ]
     loss_report = {
         "source": str(ds_path),
         "glyph_count": len(glyphs_out),
         "master_count": len(source_bookmarks),
-        "build_affecting_loss_count": sum(
-            1 for e in loss_entries if e["build_consequence"] == "build_affecting_loss"
-        ),
+        "build_affecting_loss_count": len(build_loss_entries),
         "entries": loss_entries,
     }
+    if build_loss_entries and not allow_lossy:
+        first_detail = build_loss_entries[0]["detail"]
+        raise LossyImportError(
+            f"refusing lossy import ({len(build_loss_entries)} build-affecting loss(es); "
+            f"first: {first_detail}); pass --allow-lossy to continue",
+            loss_report=loss_report,
+        )
     return doc, loss_report
 
 
@@ -1064,7 +1357,17 @@ def main() -> None:
     ap.add_argument("--allow-lossy", action="store_true")
     args = ap.parse_args()
 
-    doc, loss_report = import_designspace(args.designspace, allow_lossy=args.allow_lossy)
+    try:
+        doc, loss_report = import_designspace(args.designspace, allow_lossy=args.allow_lossy)
+    except LossyImportError as exc:
+        if args.loss_report:
+            args.loss_report.parent.mkdir(parents=True, exist_ok=True)
+            args.loss_report.write_text(
+                json.dumps(exc.loss_report, indent=2) + "\n", encoding="utf-8"
+            )
+        print(f"error: {exc}", file=sys.stderr)
+        sys.exit(1)
+
     if args.loss_report:
         args.loss_report.parent.mkdir(parents=True, exist_ok=True)
         args.loss_report.write_text(json.dumps(loss_report, indent=2) + "\n", encoding="utf-8")

@@ -9,9 +9,10 @@ use std::process::{Command as ProcessCommand, ExitCode};
 use clap::{Parser, Subcommand, ValueEnum};
 use lilufo::model::{EditBatch, HoiCompileMode, ProductionBaseline};
 use lilufo::{
-    ApplyOptions, VerifyOptions, apply_ops, capture_production_baseline, document_json_schema,
-    evaluate_glyph, export_designspace_with_mode, load_path, ops_json_schema, parse_codepoint,
-    save_dir, save_jsonl, save_single_file, stamp_hashes, to_canonical_json, validate,
+    ApplyOptions, ShapingCaptureRequest, VerifyOptions, apply_ops,
+    capture_production_baseline_with_shaping, document_json_schema, evaluate_glyph,
+    export_designspace_with_mode, load_path, ops_json_schema, parse_codepoint, save_dir,
+    save_jsonl, save_single_file, stamp_hashes, to_canonical_json, validate,
     verify_binary_against_baseline,
 };
 
@@ -165,6 +166,21 @@ enum Command {
         /// Optional variation coordinates (`wght=900,opsz=14`) at which to lock advances (repeatable).
         #[arg(long)]
         at: Vec<String>,
+        /// Optional ISO 15924 / OpenType script tag for shaping samples (e.g. `Arab`, `Deva`, `Latn`).
+        #[arg(long)]
+        script: Option<String>,
+        /// Optional text direction for shaping samples (`ltr`, `rtl`, `ttb`, `btt`).
+        #[arg(long)]
+        direction: Option<String>,
+        /// Optional BCP-47 language tag for shaping samples (e.g. `ar`, `hi`, `ur`).
+        #[arg(long)]
+        language: Option<String>,
+        /// Comma-separated or repeatable OpenType feature overrides (e.g. `kern,+ss01,-liga`).
+        #[arg(long)]
+        features: Vec<String>,
+        /// Optional variation coordinates (`wght=700,wdth=75`) at which to capture shaping samples (repeatable).
+        #[arg(long)]
+        shape_at: Vec<String>,
     },
     /// Emit JSON Schemas (`lilufo-document.schema.json` and `lilufo-ops.schema.json`).
     Schema {
@@ -546,6 +562,11 @@ fn run(cli: Cli) -> Result<(), String> {
             date,
             shape,
             at,
+            script,
+            direction,
+            language,
+            features,
+            shape_at,
         } => {
             let ttf_bytes = fs::read(&binary).map_err(|e| format!("{}: {e}", binary.display()))?;
             let mut advance_locs: Vec<(String, BTreeMap<String, f64>)> =
@@ -554,20 +575,54 @@ fn run(cli: Cli) -> Result<(), String> {
                 let parsed = parse_coords(loc_str)?;
                 advance_locs.push((loc_str.clone(), parsed));
             }
-            let shaping_inputs: Vec<_> = shape
+            let parsed_features: Vec<String> = features
                 .iter()
-                .enumerate()
-                .map(|(idx, text)| {
-                    (
-                        format!("sample_{idx}"),
-                        text.clone(),
-                        BTreeMap::new(),
-                        vec![],
-                    )
-                })
+                .flat_map(|item| item.split(','))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
                 .collect();
-            let pb =
-                capture_production_baseline(&ttf_bytes, &date, &advance_locs, &shaping_inputs)?;
+            let shape_locs: Vec<(Option<usize>, BTreeMap<String, f64>)> = if shape_at.is_empty() {
+                vec![(None, BTreeMap::new())]
+            } else {
+                let mut locs = Vec::with_capacity(shape_at.len());
+                for (lidx, loc_str) in shape_at.iter().enumerate() {
+                    let trimmed = loc_str.trim();
+                    let coords =
+                        if trimmed.is_empty() || trimmed == "@default" || trimmed == "default" {
+                            BTreeMap::new()
+                        } else {
+                            parse_coords(trimmed)?
+                        };
+                    locs.push((Some(lidx), coords));
+                }
+                locs
+            };
+            let mut shaping_inputs: Vec<ShapingCaptureRequest> =
+                Vec::with_capacity(shape.len() * shape_locs.len());
+            for (sidx, text) in shape.iter().enumerate() {
+                for (lidx_opt, coords) in &shape_locs {
+                    let id = match lidx_opt {
+                        Some(lidx) => format!("sample_{sidx}_at_{lidx}"),
+                        None => format!("sample_{sidx}"),
+                    };
+                    shaping_inputs.push(ShapingCaptureRequest {
+                        id,
+                        text: text.clone(),
+                        at: coords.clone(),
+                        script: script.clone(),
+                        direction: direction.clone(),
+                        language: language.clone(),
+                        features: parsed_features.clone(),
+                    });
+                }
+            }
+            let pb = capture_production_baseline_with_shaping(
+                &ttf_bytes,
+                &date,
+                &advance_locs,
+                &shaping_inputs,
+            )?;
             if let Some(parent) = out.parent()
                 && !parent.as_os_str().is_empty()
             {

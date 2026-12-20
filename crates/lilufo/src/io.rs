@@ -34,6 +34,105 @@ struct StreamRecord {
     data: Value,
 }
 
+/// Infer an ISO 15924 lowercase script tag from a Unicode scalar code point across major global scripts.
+pub fn infer_script_from_cp(cp: u32) -> Option<&'static str> {
+    match cp {
+        0x0041..=0x005A
+        | 0x0061..=0x007A
+        | 0x00C0..=0x02AF
+        | 0x1D00..=0x1DBF
+        | 0x1E00..=0x1EFF
+        | 0x2C60..=0x2C7F
+        | 0xA720..=0xA7FF
+        | 0xAB30..=0xAB6F
+        | 0xFB00..=0xFB06 => Some("latn"),
+        0x0370..=0x03FF | 0x1F00..=0x1FFF => Some("grek"),
+        0x0400..=0x052F | 0x2DE0..=0x2DFF | 0xA640..=0xA69F => Some("cyrl"),
+        0x0530..=0x058F => Some("armn"),
+        0x0590..=0x05FF => Some("hebr"),
+        0x0600..=0x06FF
+        | 0x0750..=0x077F
+        | 0x0870..=0x089F
+        | 0x08A0..=0x08FF
+        | 0xFB50..=0xFDFF
+        | 0xFE70..=0xFEFF => Some("arab"),
+        0x0900..=0x097F | 0x1CD0..=0x1CFF | 0xA8E0..=0xA8FF => Some("deva"),
+        0x0980..=0x09FF => Some("beng"),
+        0x0A00..=0x0A7F => Some("guru"),
+        0x0A80..=0x0AFF => Some("gujr"),
+        0x0B00..=0x0B7F => Some("orya"),
+        0x0B80..=0x0BFF => Some("taml"),
+        0x0C00..=0x0C7F => Some("telu"),
+        0x0C80..=0x0CFF => Some("knda"),
+        0x0D00..=0x0D7F => Some("mlym"),
+        0x0D80..=0x0DFF => Some("sinh"),
+        0x0E00..=0x0E7F => Some("thai"),
+        0x0E80..=0x0EFF => Some("laoo"),
+        0x0F00..=0x0FFF => Some("tibt"),
+        0x1000..=0x109F => Some("mymr"),
+        0x10A0..=0x10FF => Some("geor"),
+        0x1200..=0x139F => Some("ethi"),
+        0x1780..=0x17FF => Some("khmr"),
+        0x3040..=0x30FF => Some("hrkt"),
+        0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF => Some("hang"),
+        0x3400..=0x4DBF | 0x4E00..=0x9FFF => Some("hani"),
+        _ => None,
+    }
+}
+
+/// Infer an ISO 15924 lowercase script tag from an unencoded glyph's naming convention
+/// (for example `ka-deva.half`, `dvII`, `beh-ar.init`, `tav-hb`, `ka-beng`).
+pub fn infer_script_from_glyph_name(name: &str) -> Option<&'static str> {
+    let base = name.split('.').next().unwrap_or(name);
+    if base.strip_prefix("dv").is_some_and(|rest| {
+        rest.chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+    }) {
+        return Some("deva");
+    }
+    let low = base.to_ascii_lowercase();
+    let has_tag = |tag: &str| {
+        let hyphen = format!("-{tag}");
+        let under = format!("-{tag}_");
+        low.ends_with(&hyphen) || low.contains(&under)
+    };
+    const SUFFIX_MAP: &[(&str, &str)] = &[
+        ("deva", "deva"),
+        ("dv", "deva"),
+        ("arab", "arab"),
+        ("ar", "arab"),
+        ("hebr", "hebr"),
+        ("hb", "hebr"),
+        ("beng", "beng"),
+        ("taml", "taml"),
+        ("telu", "telu"),
+        ("knda", "knda"),
+        ("mlym", "mlym"),
+        ("gujr", "gujr"),
+        ("guru", "guru"),
+        ("orya", "orya"),
+        ("sinh", "sinh"),
+        ("thai", "thai"),
+        ("laoo", "laoo"),
+        ("tibt", "tibt"),
+        ("mymr", "mymr"),
+        ("geor", "geor"),
+        ("ethi", "ethi"),
+        ("khmr", "khmr"),
+        ("armn", "armn"),
+        ("cyrl", "cyrl"),
+        ("cy", "cyrl"),
+        ("grek", "grek"),
+    ];
+    for &(suffix, script) in SUFFIX_MAP {
+        if has_tag(suffix) {
+            return Some(script);
+        }
+    }
+    None
+}
+
 /// Deterministic block-shard name for a glyph (spec §6.2), producing lowercase ASCII filenames
 /// with zero case-mangling on macOS/Windows filesystems.
 pub fn shard_for_glyph(name: &str, glyph: &Glyph, policy: ShardingPolicy) -> String {
@@ -78,16 +177,6 @@ pub fn shard_for_glyph(name: &str, glyph: &Glyph, policy: ShardingPolicy) -> Str
             0x02B0..=0x036F | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F => {
                 "marks".to_owned()
             }
-            0x0370..=0x03FF | 0x1F00..=0x1FFF => "grek".to_owned(),
-            0x0400..=0x052F | 0x2DE0..=0x2DFF | 0xA640..=0xA69F => "cyrl".to_owned(),
-            0x0590..=0x05FF => "hebr".to_owned(),
-            0x0600..=0x06FF
-            | 0x0750..=0x077F
-            | 0x08A0..=0x08FF
-            | 0xFB50..=0xFDFF
-            | 0xFE70..=0xFEFF => "arab".to_owned(),
-            0x0900..=0x097F => "deva".to_owned(),
-            0x0E00..=0x0E7F => "thai".to_owned(),
             0x2000..=0x2BFF | 0x2E00..=0x2E7F => "punct-symbols".to_owned(),
             0x3040..=0x309F => "hrkt-hiragana".to_owned(),
             0x30A0..=0x30FF => "hrkt-katakana".to_owned(),
@@ -98,7 +187,7 @@ pub fn shard_for_glyph(name: &str, glyph: &Glyph, policy: ShardingPolicy) -> Str
             0xE000..=0xF8FF => format!("pua-u{:04x}", cp & !0xFF),
             0x1F000..=0x1FFFF => "symbols-supp".to_owned(),
             0xF0000..=0x10FFFF => format!("pua-u{:05x}", cp & !0xFF),
-            _ => match glyph.script.as_deref() {
+            _ => match infer_script_from_cp(cp).or(glyph.script.as_deref()) {
                 Some("latn") => "latn-ext".to_owned(),
                 Some(other) => sanitize_shard(other),
                 None => "other".to_owned(),
@@ -109,9 +198,11 @@ pub fn shard_for_glyph(name: &str, glyph: &Glyph, policy: ShardingPolicy) -> Str
     // Unencoded glyphs (OpenType shaping forms, stylistic alternates, and ligatures):
     // route deterministically by functional suffix so 1,000+ Arabic/Devanagari/Latin
     // shaping glyphs don't collapse into one oversized shard (spec §6.2).
-    let script_prefix = glyph
+    let inferred_script = glyph
         .script
         .as_deref()
+        .or_else(|| infer_script_from_glyph_name(name));
+    let script_prefix = inferred_script
         .map(sanitize_shard)
         .unwrap_or_else(|| "other".to_owned());
     let (base_name, suffix) = name.split_once('.').unwrap_or((name, ""));
@@ -183,7 +274,7 @@ pub fn shard_for_glyph(name: &str, glyph: &Glyph, policy: ShardingPolicy) -> Str
         return format!("{script_prefix}-alts");
     }
 
-    match glyph.script.as_deref() {
+    match inferred_script {
         Some("latn") => "latn-ext".to_owned(),
         Some(other) => sanitize_shard(other),
         None => "other".to_owned(),

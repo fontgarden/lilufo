@@ -194,6 +194,9 @@ pub struct Bookmark {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct NamedInstance {
     pub name: String,
+    /// Optional family name override for multi-family DesignSpace instances (e.g. `"Noto Sans Devanagari UI"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub family_name: Option<String>,
     pub at: LocationSpec,
     /// Declarative static-instance glyph swaps (replacing Glyphs `Rename Glyphs` custom parameters).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

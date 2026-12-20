@@ -376,6 +376,11 @@
         "autohint": {
           "type": "boolean"
         },
+        "feature_writers": {
+          "description": "Build-affecting `com.github.googlei18n.ufo2ft.featureWriters`.",
+          "type": "array",
+          "items": true
+        },
         "hoi_compile": {
           "$ref": "#/$defs/HoiCompileMode",
           "default": "dual"
@@ -406,9 +411,14 @@
           "type": "array",
           "items": true
         },
+        "ufo2ft_filters": {
+          "description": "Build-affecting `com.github.googlei18n.ufo2ft.filters` (such as `propagateAnchors`, `eraseOpenCorners`).",
+          "type": "array",
+          "items": true
+        },
         "varc_mode": {
           "$ref": "#/$defs/VarcMode",
-          "default": "native"
+          "default": "flatten"
         }
       }
     },
@@ -1608,6 +1618,13 @@
       "properties": {
         "at": {
           "$ref": "#/$defs/LocationSpec"
+        },
+        "family_name": {
+          "description": "Optional family name override for multi-family DesignSpace instances (e.g. `\"Noto Sans Devanagari UI\"`).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "glyph_swaps": {
           "description": "Declarative static-instance glyph swaps (replacing Glyphs `Rename Glyphs` custom parameters).",
@@ -3164,6 +3181,16 @@
           },
           "maxItems": 10,
           "minItems": 10
+        },
+        "os2_selection": {
+          "description": "Authored `OS/2.fsSelection` bit indices (for example `[7, 8]` for `USE_TYPO_METRICS` + `WWS`).",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0
+          }
         },
         "os2_weight_class": {
           "type": [

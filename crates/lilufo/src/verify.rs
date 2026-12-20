@@ -53,12 +53,47 @@ pub struct BaselineVerifyReport {
     pub mismatches: Vec<BaselineMismatch>,
 }
 
+/// Configuration for capturing one HarfRust shaping assertion into a [`ProductionBaseline`].
+#[derive(Clone, Debug, Default)]
+pub struct ShapingCaptureRequest {
+    pub id: String,
+    pub text: String,
+    pub at: CoordMap,
+    pub script: Option<String>,
+    pub direction: Option<String>,
+    pub language: Option<String>,
+    pub features: Vec<String>,
+}
+
 /// Capture a fresh [`ProductionBaseline`] from a live served `.ttf`/`.otf` binary.
 pub fn capture_production_baseline(
     ttf_bytes: &[u8],
     captured_date: &str,
     advance_locations: &[(String, CoordMap)],
     shaping_samples: &[(String, String, CoordMap, Vec<String>)],
+) -> Result<ProductionBaseline, String> {
+    let requests: Vec<ShapingCaptureRequest> = shaping_samples
+        .iter()
+        .map(|(id, text, coords, features)| ShapingCaptureRequest {
+            id: id.clone(),
+            text: text.clone(),
+            at: coords.clone(),
+            script: None,
+            direction: None,
+            language: None,
+            features: features.clone(),
+        })
+        .collect();
+    capture_production_baseline_with_shaping(ttf_bytes, captured_date, advance_locations, &requests)
+}
+
+/// Capture a fresh [`ProductionBaseline`] from a live served `.ttf`/`.otf` binary with explicit
+/// per-sample script, direction, language, feature overrides, and variable locations.
+pub fn capture_production_baseline_with_shaping(
+    ttf_bytes: &[u8],
+    captured_date: &str,
+    advance_locations: &[(String, CoordMap)],
+    shaping_samples: &[ShapingCaptureRequest],
 ) -> Result<ProductionBaseline, String> {
     let font = FontRef::new(ttf_bytes).map_err(|e| format!("parsing font binary: {e}"))?;
     let hb_font =
@@ -96,27 +131,27 @@ pub fn capture_production_baseline(
 
     let shaper_data = ShaperData::new(&hb_font);
     let mut shaping = Vec::with_capacity(shaping_samples.len());
-    for (id, text, coords, features) in shaping_samples {
+    for req in shaping_samples {
         let expected = shape_with_harfrust(
             &font,
             &hb_font,
             &shaper_data,
             &glyph_names,
-            text,
-            coords,
-            None,
-            None,
-            None,
-            features,
+            &req.text,
+            &req.at,
+            req.script.as_deref(),
+            req.direction.as_deref(),
+            req.language.as_deref(),
+            &req.features,
         )?;
         shaping.push(ShapingAssertion {
-            id: id.clone(),
-            text: text.clone(),
-            at: coords.clone(),
-            script: None,
-            direction: None,
-            language: None,
-            features: features.clone(),
+            id: req.id.clone(),
+            text: req.text.clone(),
+            at: req.at.clone(),
+            script: req.script.clone(),
+            direction: req.direction.clone(),
+            language: req.language.clone(),
+            features: req.features.clone(),
             expected,
         });
     }
@@ -620,6 +655,12 @@ fn read_gdef_classes(
 fn read_stat_digest(font: &FontRef<'_>) -> Option<String> {
     use skrifa::raw::tables::stat::AxisValue;
     let stat = font.stat().ok()?;
+    let resolve_name = |id: skrifa::raw::types::NameId| -> String {
+        font.localized_strings(StringId::new(id.to_u16()))
+            .english_or_first()
+            .map(|ls| ls.chars().collect::<String>())
+            .unwrap_or_else(|| id.to_u16().to_string())
+    };
     let mut canonical = String::new();
     if let Ok(axes) = stat.design_axes() {
         for ax in axes {
@@ -627,7 +668,7 @@ fn read_stat_digest(font: &FontRef<'_>) -> Option<String> {
                 "axis:{}:{}:{};",
                 ax.axis_tag(),
                 ax.axis_ordering(),
-                ax.axis_name_id().to_u16()
+                resolve_name(ax.axis_name_id())
             ));
         }
     }
@@ -638,14 +679,14 @@ fn read_stat_digest(font: &FontRef<'_>) -> Option<String> {
                     "f1:{}:{}:{}:{};",
                     v.axis_index(),
                     v.flags().bits(),
-                    v.value_name_id().to_u16(),
+                    resolve_name(v.value_name_id()),
                     v.value().to_bits()
                 )),
                 AxisValue::Format2(v) => canonical.push_str(&format!(
                     "f2:{}:{}:{}:{}:{}:{};",
                     v.axis_index(),
                     v.flags().bits(),
-                    v.value_name_id().to_u16(),
+                    resolve_name(v.value_name_id()),
                     v.nominal_value().to_bits(),
                     v.range_min_value().to_bits(),
                     v.range_max_value().to_bits()
@@ -654,7 +695,7 @@ fn read_stat_digest(font: &FontRef<'_>) -> Option<String> {
                     "f3:{}:{}:{}:{}:{};",
                     v.axis_index(),
                     v.flags().bits(),
-                    v.value_name_id().to_u16(),
+                    resolve_name(v.value_name_id()),
                     v.value().to_bits(),
                     v.linked_value().to_bits()
                 )),
@@ -662,7 +703,7 @@ fn read_stat_digest(font: &FontRef<'_>) -> Option<String> {
                     canonical.push_str(&format!(
                         "f4:{}:{}:",
                         v.flags().bits(),
-                        v.value_name_id().to_u16()
+                        resolve_name(v.value_name_id())
                     ));
                     for rec in v.axis_values() {
                         canonical.push_str(&format!(
@@ -675,6 +716,9 @@ fn read_stat_digest(font: &FontRef<'_>) -> Option<String> {
                 }
             }
         }
+    }
+    if let Some(fallback_id) = stat.elided_fallback_name_id() {
+        canonical.push_str(&format!("fallback:{};", resolve_name(fallback_id)));
     }
     Some(sha256_bytes_hex(canonical.as_bytes()))
 }
@@ -828,10 +872,12 @@ fn resolve_location_label(label: &str, axes: Option<&AxesDocument>) -> Result<Co
         return Ok(CoordMap::new());
     }
     if trimmed.starts_with('@') {
-        if let Some(axes_doc) = axes {
-            return LocationSpec::Bookmark(trimmed.to_owned()).resolve(Some(axes_doc));
-        }
-        return Ok(CoordMap::new());
+        let Some(axes_doc) = axes else {
+            return Err(format!(
+                "cannot resolve advance location bookmark {trimmed:?} without --source axes document"
+            ));
+        };
+        return LocationSpec::Bookmark(trimmed.to_owned()).resolve(Some(axes_doc));
     }
     let mut out = CoordMap::new();
     for pair in trimmed.split(',').filter(|s| !s.trim().is_empty()) {

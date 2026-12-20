@@ -16,21 +16,22 @@ pub mod validate;
 pub mod verify;
 
 pub use canonical::{sha256_full, sha256_short, to_canonical_json};
-pub use evaluate::{EvaluatedContour, EvaluatedGlyph, evaluate_glyph};
+pub use evaluate::{EvaluatedContour, EvaluatedGlyph, evaluate_glyph, evaluate_glyph_with_options};
 pub use export_ufo::{
     ExportReport, ExportedSource, export_designspace, export_designspace_masters_only,
     export_designspace_with_mode,
 };
 pub use io::{
-    load_dir, load_jsonl, load_path, load_single_file, save_dir, save_jsonl, save_single_file,
-    shard_for_glyph, stamp_hashes,
+    infer_script_from_cp, infer_script_from_glyph_name, load_dir, load_jsonl, load_path,
+    load_single_file, save_dir, save_jsonl, save_single_file, shard_for_glyph, stamp_hashes,
 };
 pub use model::{Document, EditBatch, EditOp};
 pub use ops_apply::{ApplyOptions, apply_ops};
 pub use validate::{Diagnostic, GridStats, Severity, ValidationReport, validate};
 pub use verify::{
-    BaselineMismatch, BaselineVerifyReport, VerifyOptions, capture_production_baseline,
-    parse_codepoint, verify_binary_against_baseline,
+    BaselineMismatch, BaselineVerifyReport, ShapingCaptureRequest, VerifyOptions,
+    capture_production_baseline, capture_production_baseline_with_shaping, parse_codepoint,
+    verify_binary_against_baseline,
 };
 
 /// Generate the JSON Schema for a full `lilufo` Single-File Document (`*.lilufo.json`).
@@ -344,6 +345,7 @@ mod tests {
                 strikeout_size: None,
                 caret_offset: None,
                 os2_fs_type: None,
+                os2_selection: vec![],
                 os2_weight_class: None,
                 os2_width_class: None,
                 os2_panose: None,
@@ -1109,15 +1111,37 @@ mod tests {
             .variation_sequences
             .push(["U+2600".into(), "U+FE0F".into()]);
 
+        // Add an extra glyph so both LTR and RTL kerning pairs coexist cleanly alongside TTB vkrn.
+        let mut a_glyph = doc.glyphs["o"].clone();
+        a_glyph.unicodes = vec!["U+0041".into()];
+        doc.glyphs.insert("A".into(), a_glyph);
+        let mut alef_glyph = doc.glyphs["o"].clone();
+        alef_glyph.unicodes = vec!["U+0627".into()];
+        alef_glyph.script = Some("arab".into());
+        doc.glyphs.insert("alef-ar".into(), alef_glyph);
+
+        doc.kerning.insert(
+            "latn".into(),
+            model::KerningTable {
+                direction: model::KerningDirection::Ltr,
+                groups_first: BTreeMap::from([("round".into(), vec!["o".into()])]),
+                groups_second: BTreeMap::from([("A".into(), vec!["A".into()])]),
+                pairs: vec![model::KerningPair(
+                    "@round".into(),
+                    "@A".into(),
+                    BTreeMap::from([("@regular".into(), -20.0), ("@bold".into(), -30.0)]),
+                )],
+            },
+        );
         doc.kerning.insert(
             "rtl".into(),
             model::KerningTable {
                 direction: model::KerningDirection::Rtl,
-                groups_first: BTreeMap::new(),
+                groups_first: BTreeMap::from([("round".into(), vec!["alef-ar".into()])]),
                 groups_second: BTreeMap::new(),
                 pairs: vec![model::KerningPair(
-                    "o".into(),
-                    "o".into(),
+                    "@round".into(),
+                    "alef-ar".into(),
                     BTreeMap::from([("wght=400,opsz=14".into(), -36.0)]),
                 )],
             },
@@ -1126,13 +1150,24 @@ mod tests {
             "ttb".into(),
             model::KerningTable {
                 direction: model::KerningDirection::Ttb,
-                groups_first: BTreeMap::new(),
+                groups_first: BTreeMap::from([(
+                    "vert".into(),
+                    vec!["o".into(), "nonexistent_glyph".into()],
+                )]),
                 groups_second: BTreeMap::new(),
-                pairs: vec![model::KerningPair(
-                    "o".into(),
-                    "o".into(),
-                    BTreeMap::from([("@regular".into(), -24.0)]),
-                )],
+                pairs: vec![
+                    model::KerningPair(
+                        "@vert".into(),
+                        "o".into(),
+                        BTreeMap::from([("@regular".into(), -24.0), ("@bold".into(), 0.0)]),
+                    ),
+                    // Missing glyph pair MUST be filtered out of features.fea.
+                    model::KerningPair(
+                        "missing_glyph".into(),
+                        "o".into(),
+                        BTreeMap::from([("@regular".into(), -12.0)]),
+                    ),
+                ],
             },
         );
 
@@ -1148,16 +1183,52 @@ mod tests {
         assert!(lib_plist.contains("public.unicodeVariationSequences"));
         assert!(lib_plist.contains("FE0F") && lib_plist.contains("2600"));
 
+        // Both LTR and RTL pairs + collision-free groups MUST survive together in groups.plist & kerning.plist.
+        let groups_plist = std::fs::read_to_string(ufo.join("groups.plist")).expect("groups.plist");
+        assert!(groups_plist.contains("public.kern1.round"));
+        assert!(groups_plist.contains("public.kern1.rtl_round"));
         let kern_plist = std::fs::read_to_string(ufo.join("kerning.plist")).expect("kerning.plist");
         assert!(
-            !kern_plist.contains("-36") && !kern_plist.contains("-24"),
-            "RTL/TTB kerning must not pollute LTR kerning.plist:\n{kern_plist}"
+            kern_plist.contains("-20") && kern_plist.contains("-36"),
+            "both LTR (-20) and RTL (-36) pairs must be merged into kerning.plist:\n{kern_plist}"
         );
+        assert!(
+            !kern_plist.contains("-24"),
+            "TTB vertical kerning must stay in features.fea, not kerning.plist:\n{kern_plist}"
+        );
+
+        // features.fea MUST NOT emit raw `feature kern` (which would wipe LTR kerning.plist),
+        // and MUST filter missing glyphs from `feature vkrn` while preserving 0 on the Bold master.
         let fea = std::fs::read_to_string(ufo.join("features.fea")).expect("features.fea");
-        assert!(fea.contains("script arab;") && fea.contains("lookupflag IgnoreMarks;"));
-        assert!(fea.contains("pos o o <-36 0 -36 0>;"));
+        assert!(
+            !fea.contains("feature kern"),
+            "RTL kerning must not emit raw feature kern block:\n{fea}"
+        );
         assert!(fea.contains("feature vkrn"));
-        assert!(fea.contains("pos o o <0 0 0 -24>;"));
+        assert!(fea.contains("<0 0 0 -24>;"));
+        assert!(
+            !fea.contains("nonexistent_glyph") && !fea.contains("missing_glyph"),
+            "missing glyphs must be filtered from vkrn:\n{fea}"
+        );
+        let bold_src = report
+            .sources
+            .iter()
+            .find(|s| {
+                s.location
+                    .get("wght")
+                    .is_some_and(|&w| (w - 700.0).abs() < 1e-3)
+                    && s.location
+                        .get("opsz")
+                        .is_some_and(|&o| (o - 14.0).abs() < 1e-3)
+            })
+            .expect("bold source");
+        let bold_fea =
+            std::fs::read_to_string(tmp.path().join(&bold_src.filename).join("features.fea"))
+                .expect("bold features.fea");
+        assert!(
+            bold_fea.contains("<0 0 0 0>;"),
+            "0-valued master must retain explicit <0 0 0 0> in vkrn for VF merging:\n{bold_fea}"
+        );
     }
 
     #[test]
@@ -1481,5 +1552,632 @@ mod tests {
         let ds_xml = std::fs::read_to_string(&rep.designspace_path).unwrap();
         assert!(ds_xml.contains("<labels>") && ds_xml.contains("linkeduservalue=\"700\""));
         assert!(ds_xml.contains("<rules processing=\"first\">"));
+    }
+
+    #[test]
+    fn compile_policy_defaults_ufo2ft_filters_os2_selection_and_instance_family_name() {
+        // 1. CompilePolicy default varc_mode is "flatten", while "native" remains valid.
+        let default_policy: model::CompilePolicy = serde_json::from_str("{}").expect("default");
+        assert_eq!(default_policy.varc_mode, model::VarcMode::Flatten);
+        let native_policy: model::CompilePolicy =
+            serde_json::from_str(r#"{"varc_mode": "native"}"#).expect("native");
+        assert_eq!(native_policy.varc_mode, model::VarcMode::Native);
+
+        // 2. ufo2ft_filters, feature_writers, os2_selection, and NamedInstance.family_name export cleanly.
+        let mut doc = sample_doc();
+        doc.font.compile_policy = Some(model::CompilePolicy {
+            varc_mode: model::VarcMode::default(),
+            ufo2ft_filters: vec![
+                serde_json::json!({
+                    "name": "propagateAnchors",
+                    "pre": true,
+                    "kwargs": {"depth": 2, "ratio": 0.5, "note": "A & B <test>"}
+                }),
+                serde_json::json!({
+                    "name": "eraseOpenCorners",
+                    "namespace": "glyphsLib.filters"
+                }),
+            ],
+            feature_writers: vec![serde_json::json!({
+                "module": "ufo2ft.featureWriters.kernFeatureWriter",
+                "class": "KernFeatureWriter",
+                "options": {"quantization": 1}
+            })],
+            ..Default::default()
+        });
+        doc.style.as_mut().unwrap().os2_selection = vec![7, 8, 9];
+        doc.axes.as_mut().unwrap().instances = vec![
+            model::NamedInstance {
+                name: "Regular".into(),
+                family_name: None,
+                at: LocationSpec::Bookmark("@regular".into()),
+                glyph_swaps: BTreeMap::new(),
+            },
+            model::NamedInstance {
+                name: "Regular".into(),
+                family_name: Some("Test Grotesk UI".into()),
+                at: LocationSpec::Bookmark("@regular".into()),
+                glyph_swaps: BTreeMap::new(),
+            },
+        ];
+
+        // Canonical JSON round-trip preserves all new fields.
+        let canon = to_canonical_json(&doc).expect("canonical json");
+        let reparsed: Document = serde_json::from_str(&canon).expect("reparse");
+        assert_eq!(reparsed, doc);
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let rep = export_designspace(&doc, None, tmp.path()).expect("export");
+        let ufo = tmp.path().join(&rep.sources[0].filename);
+
+        let lib_plist = std::fs::read_to_string(ufo.join("lib.plist")).expect("lib.plist");
+        assert!(lib_plist.contains("<key>com.github.googlei18n.ufo2ft.filters</key>"));
+        assert!(lib_plist.contains("<string>propagateAnchors</string>"));
+        assert!(lib_plist.contains("<true/>"));
+        assert!(lib_plist.contains("<integer>2</integer>"));
+        assert!(lib_plist.contains("<real>0.5</real>"));
+        assert!(lib_plist.contains("A &amp; B &lt;test&gt;"));
+        assert!(lib_plist.contains("<key>com.github.googlei18n.ufo2ft.featureWriters</key>"));
+        assert!(lib_plist.contains("<string>KernFeatureWriter</string>"));
+
+        let fontinfo = std::fs::read_to_string(ufo.join("fontinfo.plist")).expect("fontinfo.plist");
+        assert!(
+            fontinfo.contains("<key>openTypeOS2Selection</key>")
+                && fontinfo.contains("<integer>7</integer>")
+                && fontinfo.contains("<integer>8</integer>")
+                && fontinfo.contains("<integer>9</integer>"),
+            "expected bits 7, 8, 9 in openTypeOS2Selection:\n{fontinfo}"
+        );
+
+        let ds_xml = std::fs::read_to_string(&rep.designspace_path).expect("ds xml");
+        assert!(
+            ds_xml.contains("familyname=\"Test Grotesk\" stylename=\"Regular\"")
+                && ds_xml.contains("familyname=\"Test Grotesk UI\" stylename=\"Regular\"")
+                && ds_xml.contains("filename=\"instance_ufos/Test_Grotesk-Regular.ufo\"")
+                && ds_xml.contains("filename=\"instance_ufos/Test_Grotesk_UI-Regular.ufo\""),
+            "expected distinct multi-family instance entries:\n{ds_xml}"
+        );
+    }
+
+    #[test]
+    fn export_designspace_masters_only_skips_hoi_c5_and_uses_clean_labels() {
+        let mut doc = sample_doc();
+        // Add an intermediate full sample at wght=550 inside the 400..700 HOI trajectory span
+        // so we can prove `!bake_hoi` evaluates WITHOUT applying HOI trajectories!
+        let mut mid_sample = doc.glyphs["o"].samples[0].clone();
+        mid_sample.id = "medium".into();
+        mid_sample.at = LocationSpec::Coords(BTreeMap::from([
+            ("wght".into(), 550.0),
+            ("opsz".into(), 14.0),
+        ]));
+        // Set linear midpoint for outer.right = [556, 264] (HOI bends y to ~276).
+        if let Some(pts) = mid_sample
+            .contours
+            .get_mut("outer")
+            .and_then(|r| r.get_mut("right"))
+        {
+            pts[2] = [556.0, 264.0];
+        }
+        doc.glyphs.get_mut("o").unwrap().samples.push(mid_sample);
+
+        // Verify evaluate_glyph_with_options(..., false) skips HOI while true applies it.
+        let loc_mid = BTreeMap::from([("wght".into(), 550.0), ("opsz".into(), 14.0)]);
+        let without_hoi =
+            evaluate_glyph_with_options(&doc, None, "o", &loc_mid, false).expect("no hoi");
+        let with_hoi =
+            evaluate_glyph_with_options(&doc, None, "o", &loc_mid, true).expect("with hoi");
+        assert!((without_hoi.contours[0].nodes["right"][1] - 264.0).abs() < 1e-6);
+        assert!(with_hoi.contours[0].nodes["right"][1] > 274.0);
+
+        // Rename default bookmark to snake_case `thin_display` to verify title-casing + clean labels.
+        {
+            let axes = doc.axes.as_mut().unwrap();
+            let reg = axes.bookmarks.remove("regular").unwrap();
+            axes.bookmarks.insert("thin_display".into(), reg);
+        }
+        doc.glyphs.get_mut("o").unwrap().origin.at = LocationSpec::Bookmark("@thin_display".into());
+        doc.glyphs.get_mut("o").unwrap().trajectories[0].span[0] =
+            LocationSpec::Bookmark("@thin_display".into());
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let rep = export_designspace_masters_only(&doc, None, tmp.path()).expect("masters only");
+        assert_eq!(rep.hoi_peak_count, 0);
+
+        // No synthetic C5 `_edge*` or `_proj_*` masters and no `HOI_*` masters.
+        for src in &rep.sources {
+            assert!(
+                !src.filename.contains("_edge")
+                    && !src.filename.contains("_proj_")
+                    && !src.filename.contains("HOI_"),
+                "masters_only must not emit synthetic C5/HOI masters: {:?}",
+                rep.sources
+            );
+        }
+        // Default master uses title-cased bookmark "Thin Display" (NOT "Upright"), and unique names omit `_idx`.
+        let ds_xml = std::fs::read_to_string(&rep.designspace_path).expect("ds xml");
+        assert!(
+            ds_xml.contains("stylename=\"Thin Display\"")
+                && !ds_xml.contains("stylename=\"Upright\""),
+            "expected title-cased default bookmark label Thin Display:\n{ds_xml}"
+        );
+        assert!(
+            ds_xml.contains("stylename=\"Bold\"")
+                && !ds_xml.contains("Bold_1")
+                && ds_xml.contains("stylename=\"medium\""),
+            "expected clean unique master labels without _idx suffix:\n{ds_xml}"
+        );
+
+        // Verify medium master UFO at wght=550 evaluated WITHOUT HOI bending (y == 264, not 276).
+        let med_src = rep
+            .sources
+            .iter()
+            .find(|s| {
+                s.location
+                    .get("wght")
+                    .is_some_and(|&w| (w - 550.0).abs() < 1e-3)
+            })
+            .expect("medium source");
+        let med_glif =
+            std::fs::read_to_string(tmp.path().join(&med_src.filename).join("glyphs/o.glif"))
+                .expect("read medium glif");
+        assert!(
+            med_glif.contains("y=\"264\" type=\"curve\" smooth=\"yes\" identifier=\"outer.right\""),
+            "masters_only must evaluate without HOI bending:\n{med_glif}"
+        );
+    }
+
+    #[test]
+    fn sparse_designspace_layer_export_contains_only_sampled_glyphs_and_no_kerning() {
+        let mut doc = sample_doc();
+        {
+            let axes = doc.axes.as_mut().unwrap();
+            axes.axes.truncate(1); // single wght axis [400..700]
+            axes.axes[0].max = 900.0;
+            axes.bookmarks.clear();
+            axes.bookmarks.insert(
+                "regular".into(),
+                Bookmark {
+                    at: BTreeMap::from([("wght".into(), 400.0)]),
+                    coverage: BookmarkCoverage::Full,
+                },
+            );
+            axes.bookmarks.insert(
+                "black".into(),
+                Bookmark {
+                    at: BTreeMap::from([("wght".into(), 900.0)]),
+                    coverage: BookmarkCoverage::Full,
+                },
+            );
+            axes.bookmarks.insert(
+                "layer_160".into(),
+                Bookmark {
+                    at: BTreeMap::from([("wght".into(), 700.0)]),
+                    coverage: BookmarkCoverage::Sparse,
+                },
+            );
+        }
+        // Base glyph `o` only has @regular and @black (no sparse sample).
+        let base_o = doc.glyphs.get_mut("o").unwrap();
+        base_o.trajectories.clear();
+        base_o.samples.truncate(1);
+        base_o.samples[0].id = "black".into();
+        base_o.samples[0].at = LocationSpec::Bookmark("@black".into());
+
+        // Sparse Hebrew glyph `tav-hb` has @regular, @black, AND sparse @layer_160.
+        let mut tav = doc.glyphs["o"].clone();
+        tav.unicodes = vec!["U+05EA".into()];
+        tav.script = Some("hebr".into());
+        let mut sparse_s = tav.samples[0].clone();
+        sparse_s.id = "layer_160".into();
+        sparse_s.at = LocationSpec::Bookmark("@layer_160".into());
+        sparse_s.width = Some(620.0);
+        tav.samples.push(sparse_s);
+        doc.glyphs.insert("tav-hb".into(), tav);
+
+        doc.kerning.insert(
+            "latn".into(),
+            model::KerningTable {
+                direction: model::KerningDirection::Ltr,
+                groups_first: BTreeMap::new(),
+                groups_second: BTreeMap::new(),
+                pairs: vec![model::KerningPair(
+                    "o".into(),
+                    "o".into(),
+                    BTreeMap::from([("@regular".into(), -20.0), ("@black".into(), -40.0)]),
+                )],
+            },
+        );
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let rep = export_designspace(&doc, None, tmp.path()).expect("export sparse");
+        let sparse_src = rep
+            .sources
+            .iter()
+            .find(|s| {
+                s.location
+                    .get("wght")
+                    .is_some_and(|&w| (w - 700.0).abs() < 1e-3)
+            })
+            .expect("sparse layer source");
+        let sparse_ufo = tmp.path().join(&sparse_src.filename);
+
+        assert!(!sparse_ufo.join("kerning.plist").exists());
+        assert!(!sparse_ufo.join("groups.plist").exists());
+        assert!(!sparse_ufo.join("lib.plist").exists());
+        assert!(!sparse_ufo.join("features.fea").exists());
+
+        let contents =
+            std::fs::read_to_string(sparse_ufo.join("glyphs/contents.plist")).expect("contents");
+        assert!(
+            contents.contains("<key>tav-hb</key>") && !contents.contains("<key>o</key>"),
+            "sparse UFO must contain ONLY glyphs sampled at that location:\n{contents}"
+        );
+        let sparse_fi =
+            std::fs::read_to_string(sparse_ufo.join("fontinfo.plist")).expect("sparse fontinfo");
+        assert!(
+            !sparse_fi.contains("openTypeOS2") && !sparse_fi.contains("<key>ascender</key>"),
+            "sparse UFO fontinfo must be minimal:\n{sparse_fi}"
+        );
+
+        let ds_xml = std::fs::read_to_string(&rep.designspace_path).expect("ds xml");
+        // Only default source gets copyLib/copyInfo/copyFeatures; sparse source omits them.
+        assert_eq!(ds_xml.matches("<lib copy=\"1\"/>").count(), 1);
+        assert_eq!(ds_xml.matches("<info copy=\"1\"/>").count(), 1);
+        assert_eq!(ds_xml.matches("<features copy=\"1\"/>").count(), 1);
+    }
+
+    #[test]
+    fn avar2_fences_quadratic_two_axis_and_pass_through_error_bound() {
+        // 1. axes.avar2 [min, peak, max] fence emits boundary zero-mappings at min and max.
+        let mut fence_doc = sample_doc();
+        fence_doc.glyphs.get_mut("o").unwrap().trajectories.clear();
+        fence_doc.axes.as_mut().unwrap().avar2 = vec![model::Avar2Rule {
+            when: BTreeMap::from([("opsz".into(), [24.0, 48.0, 60.0])]),
+            set: BTreeMap::from([("wght".into(), 60.0)]),
+        }];
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let rep = export_designspace(&fence_doc, None, &tmp.path().join("fence")).expect("fence");
+        let ds_xml = std::fs::read_to_string(&rep.designspace_path).expect("fence ds");
+        assert!(
+            ds_xml.contains("<dimension name=\"Optical Size\" xvalue=\"24\"/>")
+                && ds_xml.contains("<dimension name=\"Optical Size\" xvalue=\"48\"/>")
+                && ds_xml.contains("<dimension name=\"Optical Size\" xvalue=\"60\"/>")
+                && ds_xml.contains("<dimension name=\"Weight\" xvalue=\"460\"/>")
+                && ds_xml.contains("<dimension name=\"Weight\" xvalue=\"400\"/>"),
+            "expected [min, peak, max] boundary zero-mappings in avar2 <mappings>:\n{ds_xml}"
+        );
+
+        // 2. Quadratic-only span in avar2_polynomial allocates ONLY 2 hidden axes (H001, H002).
+        let mut quad_doc = sample_doc();
+        quad_doc.glyphs.get_mut("o").unwrap().samples.truncate(1);
+        quad_doc.glyphs.get_mut("o").unwrap().trajectories = vec![Trajectory {
+            id: "quad_bowl".into(),
+            axis: "wght".into(),
+            span: [
+                LocationSpec::Bookmark("@regular".into()),
+                LocationSpec::Bookmark("@bold".into()),
+            ],
+            support: BTreeMap::new(),
+            targets: vec![],
+            frame: TrajectoryFrame::Chord,
+            handle_policy: HandlePolicy::FollowNode,
+            curve: TrajectoryCurve::QuadraticBezier {
+                controls: BTreeMap::from([("outer.right".into(), [0.5, 24.0])]),
+            },
+            timing: TrajectoryTiming::Linear,
+            join_lower: None,
+            join_upper: None,
+            suspended: None,
+        }];
+        let qrep = export_designspace_with_mode(
+            &quad_doc,
+            None,
+            &tmp.path().join("quad"),
+            model::HoiCompileMode::Avar2Polynomial,
+        )
+        .expect("quad avar2");
+        assert_eq!(qrep.avar2_axis_count, 2);
+        assert_eq!(qrep.hoi_peak_count, 2);
+        let qds = std::fs::read_to_string(&qrep.designspace_path).expect("quad ds");
+        assert!(qds.contains("tag=\"H001\"") && qds.contains("tag=\"H002\""));
+        assert!(
+            !qds.contains("tag=\"H003\""),
+            "quadratic-only span must not allocate dead 3rd hidden axis H003:\n{qds}"
+        );
+
+        // 3. hoi_pass_through computes adaptive segment count from hoi_max_error_units (not hardcoded 4).
+        let mut pt_doc = sample_doc();
+        {
+            let g = pt_doc.glyphs.get_mut("o").unwrap();
+            g.trajectories.clear();
+            g.samples.truncate(1);
+            let mut mid = g.samples[0].clone();
+            mid.id = "mid_pt".into();
+            mid.at = LocationSpec::Coords(BTreeMap::from([
+                ("wght".into(), 550.0),
+                ("opsz".into(), 14.0),
+            ]));
+            mid.interpolation = model::SampleInterpolation::HoiPassThrough;
+            if let Some(pts) = mid
+                .contours
+                .get_mut("outer")
+                .and_then(|r| r.get_mut("right"))
+            {
+                pts[2] = [556.0, 384.0]; // +120u vertical arch creating large Catmull-Rom curvature!
+            }
+            g.samples.insert(0, mid);
+        }
+        pt_doc.font.compile_policy = Some(model::CompilePolicy {
+            hoi_max_error_units: Some(0.25),
+            ..Default::default()
+        });
+        let tight = export_designspace(&pt_doc, None, &tmp.path().join("pt_tight")).expect("tight");
+        pt_doc
+            .font
+            .compile_policy
+            .as_mut()
+            .unwrap()
+            .hoi_max_error_units = Some(4.0);
+        let loose = export_designspace(&pt_doc, None, &tmp.path().join("pt_loose")).expect("loose");
+        assert!(
+            tight.hoi_peak_count > loose.hoi_peak_count && tight.hoi_peak_count > 12,
+            "tight hoi_max_error_units should emit more pass-through peaks than loose/hardcoded-4: tight={}, loose={}",
+            tight.hoi_peak_count,
+            loose.hoi_peak_count
+        );
+    }
+
+    /// Build a minimal valid SFNT binary with `STAT` + `name` using configurable `STAT` name IDs
+    /// so we can test `STAT` semantic digest invariance under dynamic `nameID >= 256` renumbering.
+    fn build_minimal_stat_ttf(axis_name_id: u16, value_name_id: u16) -> Vec<u8> {
+        let mut head = vec![0u8; 54];
+        head[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        head[12..16].copy_from_slice(&0x5F0F_3CF5u32.to_be_bytes());
+        head[18..20].copy_from_slice(&1000u16.to_be_bytes()); // unitsPerEm
+
+        let mut hhea = vec![0u8; 36];
+        hhea[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        hhea[4..6].copy_from_slice(&800i16.to_be_bytes());
+        hhea[6..8].copy_from_slice(&(-200i16).to_be_bytes());
+        hhea[34..36].copy_from_slice(&1u16.to_be_bytes()); // numberOfHMetrics
+
+        let mut maxp = vec![0u8; 6];
+        maxp[0..4].copy_from_slice(&0x0000_5000u32.to_be_bytes());
+        maxp[4..6].copy_from_slice(&1u16.to_be_bytes());
+
+        let mut os2 = vec![0u8; 96];
+        os2[0..2].copy_from_slice(&4u16.to_be_bytes()); // version 4
+        os2[4..6].copy_from_slice(&400u16.to_be_bytes()); // usWeightClass
+        os2[6..8].copy_from_slice(&5u16.to_be_bytes()); // usWidthClass
+        os2[62..64].copy_from_slice(&0x00C0u16.to_be_bytes()); // REGULAR | USE_TYPO_METRICS
+        os2[68..70].copy_from_slice(&800i16.to_be_bytes()); // sTypoAscender
+        os2[70..72].copy_from_slice(&(-200i16).to_be_bytes()); // sTypoDescender
+        os2[74..76].copy_from_slice(&800u16.to_be_bytes()); // usWinAscent
+        os2[76..78].copy_from_slice(&200u16.to_be_bytes()); // usWinDescent
+
+        let mut hmtx = vec![0u8; 4];
+        hmtx[0..2].copy_from_slice(&500u16.to_be_bytes());
+
+        // Minimal cmap format 4 with sentinel 0xFFFF segment.
+        let mut cmap = Vec::new();
+        cmap.extend_from_slice(&0u16.to_be_bytes()); // version
+        cmap.extend_from_slice(&1u16.to_be_bytes()); // numTables
+        cmap.extend_from_slice(&3u16.to_be_bytes()); // platformID=3
+        cmap.extend_from_slice(&1u16.to_be_bytes()); // encodingID=1
+        cmap.extend_from_slice(&12u32.to_be_bytes()); // offset
+        cmap.extend_from_slice(&4u16.to_be_bytes()); // format=4
+        cmap.extend_from_slice(&24u16.to_be_bytes()); // length
+        cmap.extend_from_slice(&0u16.to_be_bytes()); // language
+        cmap.extend_from_slice(&2u16.to_be_bytes()); // segCountX2=2 (1 seg)
+        cmap.extend_from_slice(&2u16.to_be_bytes()); // searchRange
+        cmap.extend_from_slice(&0u16.to_be_bytes()); // entrySelector
+        cmap.extend_from_slice(&0u16.to_be_bytes()); // rangeShift
+        cmap.extend_from_slice(&0xFFFFu16.to_be_bytes()); // endCode
+        cmap.extend_from_slice(&0u16.to_be_bytes()); // reservedPad
+        cmap.extend_from_slice(&0xFFFFu16.to_be_bytes()); // startCode
+        cmap.extend_from_slice(&1i16.to_be_bytes()); // idDelta
+        cmap.extend_from_slice(&0u16.to_be_bytes()); // idRangeOffset
+
+        // Build `name` table with Windows Unicode English UTF-16BE records for axis_name_id & value_name_id.
+        let mut name_records: Vec<(u16, Vec<u8>)> = vec![
+            (
+                axis_name_id,
+                "Weight".encode_utf16().flat_map(u16::to_be_bytes).collect(),
+            ),
+            (
+                value_name_id,
+                "Regular"
+                    .encode_utf16()
+                    .flat_map(u16::to_be_bytes)
+                    .collect(),
+            ),
+        ];
+        name_records.sort_by_key(|(id, _)| *id);
+        let storage_offset = (6 + name_records.len() * 12) as u16;
+        let mut name_tbl = Vec::new();
+        name_tbl.extend_from_slice(&0u16.to_be_bytes()); // version
+        name_tbl.extend_from_slice(&(name_records.len() as u16).to_be_bytes());
+        name_tbl.extend_from_slice(&storage_offset.to_be_bytes());
+        let mut str_blob = Vec::new();
+        for (nid, bytes) in &name_records {
+            name_tbl.extend_from_slice(&3u16.to_be_bytes()); // platformID=Windows
+            name_tbl.extend_from_slice(&1u16.to_be_bytes()); // encodingID=Unicode BMP
+            name_tbl.extend_from_slice(&0x0409u16.to_be_bytes()); // languageID=en-US
+            name_tbl.extend_from_slice(&nid.to_be_bytes());
+            name_tbl.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
+            name_tbl.extend_from_slice(&(str_blob.len() as u16).to_be_bytes());
+            str_blob.extend_from_slice(bytes);
+        }
+        name_tbl.extend_from_slice(&str_blob);
+
+        // Build `STAT` v1.1 table: 1 design axis (`wght`), 1 Format 1 axis value (`400.0`).
+        let mut stat = Vec::new();
+        stat.extend_from_slice(&1u16.to_be_bytes()); // majorVersion
+        stat.extend_from_slice(&1u16.to_be_bytes()); // minorVersion
+        stat.extend_from_slice(&8u16.to_be_bytes()); // designAxisSize
+        stat.extend_from_slice(&1u16.to_be_bytes()); // designAxisCount
+        stat.extend_from_slice(&20u32.to_be_bytes()); // designAxesOffset
+        stat.extend_from_slice(&1u16.to_be_bytes()); // axisValueCount
+        stat.extend_from_slice(&28u32.to_be_bytes()); // offsetToAxisValueOffsets
+        stat.extend_from_slice(&value_name_id.to_be_bytes()); // elidableFallbackNameID
+        // DesignAxisRecord at offset 20 (8 bytes)
+        stat.extend_from_slice(b"wght");
+        stat.extend_from_slice(&axis_name_id.to_be_bytes());
+        stat.extend_from_slice(&0u16.to_be_bytes());
+        // AxisValueOffsets at offset 28 (2 bytes -> offset 2 to AxisValueFormat1)
+        stat.extend_from_slice(&2u16.to_be_bytes());
+        // AxisValueFormat1 at offset 30 (12 bytes)
+        stat.extend_from_slice(&1u16.to_be_bytes()); // format 1
+        stat.extend_from_slice(&0u16.to_be_bytes()); // axisIndex
+        stat.extend_from_slice(&2u16.to_be_bytes()); // flags = ELIDABLE
+        stat.extend_from_slice(&value_name_id.to_be_bytes());
+        stat.extend_from_slice(&(400i32 << 16).to_be_bytes()); // Fixed 400.0
+
+        let mut tables: Vec<(&[u8; 4], Vec<u8>)> = vec![
+            (b"OS/2", os2),
+            (b"STAT", stat),
+            (b"cmap", cmap),
+            (b"head", head),
+            (b"hhea", hhea),
+            (b"hmtx", hmtx),
+            (b"maxp", maxp),
+            (b"name", name_tbl),
+        ];
+        tables.sort_by_key(|(tag, _)| *tag);
+
+        let num_tables = tables.len() as u16;
+        let mut out = Vec::new();
+        out.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+        out.extend_from_slice(&num_tables.to_be_bytes());
+        out.extend_from_slice(&128u16.to_be_bytes());
+        out.extend_from_slice(&3u16.to_be_bytes());
+        out.extend_from_slice(&0u16.to_be_bytes());
+
+        let mut offset = 12 + tables.len() * 16;
+        for (tag, data) in &tables {
+            out.extend_from_slice(*tag);
+            out.extend_from_slice(&0u32.to_be_bytes()); // checksum
+            out.extend_from_slice(&(offset as u32).to_be_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            offset += (data.len() + 3) & !3;
+        }
+        for (_, data) in &tables {
+            out.extend_from_slice(data);
+            while out.len() % 4 != 0 {
+                out.push(0);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn verify_stat_name_resolution_and_strict_bookmark_resolution() {
+        let ttf_256 = build_minimal_stat_ttf(256, 257);
+        let ttf_310 = build_minimal_stat_ttf(310, 311);
+
+        let baseline =
+            capture_production_baseline(&ttf_256, "2026-12-20", &[], &[]).expect("capture 256");
+        assert!(baseline.stat_digest.is_some());
+
+        // Dynamic STAT nameID renumbering (256/257 -> 310/311) MUST NOT cause a false mismatch!
+        let report =
+            verify_binary_against_baseline(&ttf_310, &baseline, None, &VerifyOptions::default())
+                .expect("verify 310");
+        assert!(
+            report.ok,
+            "renumbered STAT nameIDs with identical strings must match: {:?}",
+            report.mismatches
+        );
+
+        // Unresolvable `@bookmark` in `baseline.advances` MUST return Err (never silently fall back to @default!).
+        let mut bm_baseline = baseline.clone();
+        bm_baseline
+            .advances
+            .insert("@bold".into(), BTreeMap::from([("gid0".into(), 500)]));
+        let err_no_source =
+            verify_binary_against_baseline(&ttf_256, &bm_baseline, None, &VerifyOptions::default());
+        assert!(
+            err_no_source.is_err(),
+            "missing --source axes document for @bold must error, not fall back to @default"
+        );
+
+        let doc = sample_doc();
+        let mut unknown_bm = baseline;
+        unknown_bm.advances.insert(
+            "@does_not_exist".into(),
+            BTreeMap::from([("gid0".into(), 500)]),
+        );
+        let err_unknown = verify_binary_against_baseline(
+            &ttf_256,
+            &unknown_bm,
+            doc.axes.as_ref(),
+            &VerifyOptions::default(),
+        );
+        assert!(
+            err_unknown.is_err(),
+            "unknown @bookmark must return an explicit error"
+        );
+    }
+
+    #[test]
+    fn global_script_sharding_and_unencoded_suffix_inference() {
+        let doc = sample_doc();
+        let mut g = doc.glyphs["o"].clone();
+        g.script = None;
+
+        let encoded_cases = [
+            ("U+0531", "armn"), // Armenian
+            ("U+0870", "arab"), // Arabic Extended-B
+            ("U+0985", "beng"), // Bengali
+            ("U+0A05", "guru"), // Gurmukhi
+            ("U+0A85", "gujr"), // Gujarati
+            ("U+0B05", "orya"), // Oriya
+            ("U+0B85", "taml"), // Tamil
+            ("U+0C05", "telu"), // Telugu
+            ("U+0C85", "knda"), // Kannada
+            ("U+0D05", "mlym"), // Malayalam
+            ("U+0D85", "sinh"), // Sinhala
+            ("U+0E81", "laoo"), // Lao
+            ("U+0F40", "tibt"), // Tibetan
+            ("U+1000", "mymr"), // Myanmar
+            ("U+10D0", "geor"), // Georgian
+            ("U+1200", "ethi"), // Ethiopic
+            ("U+1780", "khmr"), // Khmer
+            ("U+1CD0", "deva"), // Vedic Extensions
+            ("U+A8E0", "deva"), // Devanagari Extended
+        ];
+        for (cp, expected) in encoded_cases {
+            g.unicodes = vec![cp.into()];
+            assert_eq!(
+                shard_for_glyph("test", &g, model::ShardingPolicy::ScriptBlock),
+                expected,
+                "codepoint {cp} should route to shard {expected}"
+            );
+        }
+
+        // Unencoded glyph-name suffix/prefix inference when `glyph.script` is None.
+        g.unicodes.clear();
+        let unencoded_cases = [
+            ("ka-deva.half", "deva-forms"),
+            ("dvII", "deva"),
+            ("dvK_Ra", "deva-ligas"),
+            ("dvKa.half", "deva-forms"),
+            ("beh-ar.init", "arab-forms"),
+            ("tav-hb.alt", "hebr-alts"),
+            ("ka-beng.half", "beng-forms"),
+            ("ka-taml", "taml"),
+            ("ka-telu", "telu"),
+            ("ka-knda", "knda"),
+            ("ka-mlym", "mlym"),
+            ("ka-gujr", "gujr"),
+            ("ka-guru", "guru"),
+        ];
+        for (name, expected) in unencoded_cases {
+            assert_eq!(
+                shard_for_glyph(name, &g, model::ShardingPolicy::ScriptBlock),
+                expected,
+                "unencoded glyph {name} should route to shard {expected}"
+            );
+        }
     }
 }
