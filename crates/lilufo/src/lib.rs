@@ -17,7 +17,10 @@ pub mod verify;
 
 pub use canonical::{sha256_full, sha256_short, to_canonical_json};
 pub use evaluate::{EvaluatedContour, EvaluatedGlyph, evaluate_glyph};
-pub use export_ufo::{ExportReport, export_designspace, export_designspace_with_mode};
+pub use export_ufo::{
+    ExportReport, ExportedSource, export_designspace, export_designspace_masters_only,
+    export_designspace_with_mode,
+};
 pub use io::{
     load_dir, load_jsonl, load_path, load_single_file, save_dir, save_jsonl, save_single_file,
     shard_for_glyph, stamp_hashes,

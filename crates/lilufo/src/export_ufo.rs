@@ -48,6 +48,13 @@ struct PolyMasterOverride {
 /// `(rule_name, base_glyph, alt_glyph, condition_box)` exported to DesignSpace `<rules>`.
 type VariantRule = (String, String, String, BTreeMap<String, [f64; 2]>);
 
+/// One exported master UFO source and its user-space designspace coordinates.
+#[derive(Clone, Debug)]
+pub struct ExportedSource {
+    pub filename: String,
+    pub location: CoordMap,
+}
+
 /// Summary returned after exporting a `lilufo` document to DesignSpace + UFO.
 #[derive(Clone, Debug)]
 pub struct ExportReport {
@@ -57,6 +64,7 @@ pub struct ExportReport {
     pub glyph_count: usize,
     pub hoi_mode: HoiCompileMode,
     pub avar2_axis_count: usize,
+    pub sources: Vec<ExportedSource>,
 }
 
 /// Export a `lilufo` document (or one named style) into a complete DesignSpace 5 + UFO 3 tree
@@ -66,7 +74,7 @@ pub fn export_designspace(
     style_name: Option<&str>,
     out_dir: &Path,
 ) -> Result<ExportReport, String> {
-    export_designspace_with_mode(doc, style_name, out_dir, HoiCompileMode::SampledGvar)
+    export_designspace_inner(doc, style_name, out_dir, HoiCompileMode::SampledGvar, true)
 }
 
 /// Export a `lilufo` document using an explicit [`HoiCompileMode`] (`SampledGvar` or `Avar2Polynomial`).
@@ -75,6 +83,27 @@ pub fn export_designspace_with_mode(
     style_name: Option<&str>,
     out_dir: &Path,
     hoi_mode: HoiCompileMode,
+) -> Result<ExportReport, String> {
+    export_designspace_inner(doc, style_name, out_dir, hoi_mode, true)
+}
+
+/// Export only the real authored masters (plus any missing orthogonal axis-default brackets),
+/// without baking HOI trajectories into intermediate UFOs. Intended for interactive GUI editors
+/// (such as Runebender) that load `lilufo` trajectories natively.
+pub fn export_designspace_masters_only(
+    doc: &Document,
+    style_name: Option<&str>,
+    out_dir: &Path,
+) -> Result<ExportReport, String> {
+    export_designspace_inner(doc, style_name, out_dir, HoiCompileMode::SampledGvar, false)
+}
+
+fn export_designspace_inner(
+    doc: &Document,
+    style_name: Option<&str>,
+    out_dir: &Path,
+    hoi_mode: HoiCompileMode,
+    bake_hoi: bool,
 ) -> Result<ExportReport, String> {
     let effective_mode = match hoi_mode {
         HoiCompileMode::Dual => HoiCompileMode::SampledGvar,
@@ -156,96 +185,99 @@ pub fn export_designspace_with_mode(
 
     // Group sampled_gvar trajectories by `(axis, a0, a1)` and find worst-case required segments.
     let mut span_segments: BTreeMap<(String, i64, i64), (f64, f64, usize)> = BTreeMap::new();
-    for glyph in glyphs.values() {
-        for traj in &glyph.trajectories {
-            if traj.suspended.is_some() {
-                continue;
-            }
-            let l0 = traj.span[0].resolve(axes)?;
-            let l1 = traj.span[1].resolve(axes)?;
-            let a0 = l0.get(&traj.axis).copied().unwrap_or(0.0);
-            let a1 = l1.get(&traj.axis).copied().unwrap_or(1.0);
-            if (a1 - a0).abs() < 1e-9 {
-                continue;
-            }
-            let key = (
-                traj.axis.clone(),
-                (a0 * 1000.0).round() as i64,
-                (a1 * 1000.0).round() as i64,
-            );
-            let can_use_avar2_poly = effective_mode == HoiCompileMode::Avar2Polynomial
-                && match &traj.curve {
-                    TrajectoryCurve::QuadraticBezier { .. }
-                    | TrajectoryCurve::CubicBezier { .. } => true,
-                    TrajectoryCurve::CircularArc { sweep_deg, .. } => {
-                        sweep_deg.is_none_or(|d| d.abs() <= 90.5)
-                    }
-                };
-            if can_use_avar2_poly {
-                if avar2_span_seen.insert(key.clone()) {
-                    let idx = avar2_spans.len();
-                    let code = char::from_digit((idx % 36) as u32, 36)
-                        .unwrap_or('x')
-                        .to_ascii_uppercase();
-                    avar2_spans.push(Avar2HoiSpan {
-                        span_key: key,
-                        axis_tag: traj.axis.clone(),
-                        a0,
-                        a1,
-                        timing: traj.timing.clone(),
-                        hidden_tags: [
-                            format!("H{code}A1"),
-                            format!("H{code}A2"),
-                            format!("H{code}A3"),
-                        ],
-                        hidden_names: [
-                            format!("HOI {idx} Axis 1"),
-                            format!("HOI {idx} Axis 2"),
-                            format!("HOI {idx} Axis 3"),
-                        ],
-                    });
+    if bake_hoi {
+        for glyph in glyphs.values() {
+            for traj in &glyph.trajectories {
+                if traj.suspended.is_some() {
+                    continue;
                 }
-                continue;
+                let l0 = traj.span[0].resolve(axes)?;
+                let l1 = traj.span[1].resolve(axes)?;
+                let a0 = l0.get(&traj.axis).copied().unwrap_or(0.0);
+                let a1 = l1.get(&traj.axis).copied().unwrap_or(1.0);
+                if (a1 - a0).abs() < 1e-9 {
+                    continue;
+                }
+                let key = (
+                    traj.axis.clone(),
+                    (a0 * 1000.0).round() as i64,
+                    (a1 * 1000.0).round() as i64,
+                );
+                let can_use_avar2_poly = effective_mode == HoiCompileMode::Avar2Polynomial
+                    && match &traj.curve {
+                        TrajectoryCurve::QuadraticBezier { .. }
+                        | TrajectoryCurve::CubicBezier { .. } => true,
+                        TrajectoryCurve::CircularArc { sweep_deg, .. } => {
+                            sweep_deg.is_none_or(|d| d.abs() <= 90.5)
+                        }
+                    };
+                if can_use_avar2_poly {
+                    if avar2_span_seen.insert(key.clone()) {
+                        let idx = avar2_spans.len();
+                        let code = char::from_digit((idx % 36) as u32, 36)
+                            .unwrap_or('x')
+                            .to_ascii_uppercase();
+                        avar2_spans.push(Avar2HoiSpan {
+                            span_key: key,
+                            axis_tag: traj.axis.clone(),
+                            a0,
+                            a1,
+                            timing: traj.timing.clone(),
+                            hidden_tags: [
+                                format!("H{code}A1"),
+                                format!("H{code}A2"),
+                                format!("H{code}A3"),
+                            ],
+                            hidden_names: [
+                                format!("HOI {idx} Axis 1"),
+                                format!("HOI {idx} Axis 2"),
+                                format!("HOI {idx} Axis 3"),
+                            ],
+                        });
+                    }
+                    continue;
+                }
+                let segs =
+                    estimate_trajectory_segments(doc, resolved_style_key, glyph, traj, max_err)?;
+                let entry = span_segments.entry(key).or_insert((a0, a1, 2));
+                entry.2 = entry.2.max(segs).clamp(2, 16);
             }
-            let segs = estimate_trajectory_segments(doc, resolved_style_key, glyph, traj, max_err)?;
-            let entry = span_segments.entry(key).or_insert((a0, a1, 2));
-            entry.2 = entry.2.max(segs).clamp(2, 16);
-        }
-        // Also emit smooth intermediate peaks for `hoi_pass_through` knot chains.
-        let mut pt_axes: BTreeMap<String, Vec<f64>> = BTreeMap::new();
-        for sample in &glyph.samples {
-            if sample.interpolation == SampleInterpolation::HoiPassThrough
-                && let Ok(loc) = sample.at.resolve(axes)
-            {
-                let norm = normalize_location(axes, &default_loc, &loc);
-                if norm.len() == 1
-                    && let Some((ax_tag, _)) = norm.iter().next()
-                    && let Some(&u) = loc.get(ax_tag)
+            // Also emit smooth intermediate peaks for `hoi_pass_through` knot chains.
+            let mut pt_axes: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+            for sample in &glyph.samples {
+                if sample.interpolation == SampleInterpolation::HoiPassThrough
+                    && let Ok(loc) = sample.at.resolve(axes)
                 {
-                    pt_axes.entry(ax_tag.clone()).or_default().push(u);
-                }
-            }
-        }
-        for (ax_tag, mut vals) in pt_axes {
-            if let Some(ax) = axes.and_then(|a| a.axis(&ax_tag)) {
-                vals.push(ax.default);
-                for sample in &glyph.samples {
-                    if let Ok(loc) = sample.at.resolve(axes)
-                        && let Some(&u) = loc.get(&ax_tag)
+                    let norm = normalize_location(axes, &default_loc, &loc);
+                    if norm.len() == 1
+                        && let Some((ax_tag, _)) = norm.iter().next()
+                        && let Some(&u) = loc.get(ax_tag)
                     {
-                        vals.push(u);
+                        pt_axes.entry(ax_tag.clone()).or_default().push(u);
                     }
                 }
-                vals.sort_by(f64::total_cmp);
-                vals.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
-                for pair in vals.windows(2) {
-                    let key = (
-                        ax_tag.clone(),
-                        (pair[0] * 1000.0).round() as i64,
-                        (pair[1] * 1000.0).round() as i64,
-                    );
-                    let entry = span_segments.entry(key).or_insert((pair[0], pair[1], 4));
-                    entry.2 = entry.2.max(4);
+            }
+            for (ax_tag, mut vals) in pt_axes {
+                if let Some(ax) = axes.and_then(|a| a.axis(&ax_tag)) {
+                    vals.push(ax.default);
+                    for sample in &glyph.samples {
+                        if let Ok(loc) = sample.at.resolve(axes)
+                            && let Some(&u) = loc.get(&ax_tag)
+                        {
+                            vals.push(u);
+                        }
+                    }
+                    vals.sort_by(f64::total_cmp);
+                    vals.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+                    for pair in vals.windows(2) {
+                        let key = (
+                            ax_tag.clone(),
+                            (pair[0] * 1000.0).round() as i64,
+                            (pair[1] * 1000.0).round() as i64,
+                        );
+                        let entry = span_segments.entry(key).or_insert((pair[0], pair[1], 4));
+                        entry.2 = entry.2.max(4);
+                    }
                 }
             }
         }
@@ -443,6 +475,10 @@ pub fn export_designspace_with_mode(
         glyph_count: glyph_order.len(),
         hoi_mode: effective_mode,
         avar2_axis_count: avar2_spans.len() * 3,
+        sources: ds_sources
+            .into_iter()
+            .map(|(_, filename, location)| ExportedSource { filename, location })
+            .collect(),
     })
 }
 
@@ -1507,7 +1543,10 @@ fn render_glif_contour(
         _ => "move",
     };
 
-    out.push_str("    <contour>\n");
+    out.push_str(&format!(
+        "    <contour identifier=\"{}\">\n",
+        xml_esc(&contour.id)
+    ));
     for seg in &contour.segments {
         let smooth_attr = seg
             .attrs()
@@ -1518,22 +1557,27 @@ fn render_glif_contour(
         match seg {
             Segment::Move { id, .. } => {
                 let p = rows[id][0];
+                let pt_id = format!("{}.{id}", contour.id);
                 out.push_str(&format!(
-                    "      <point x=\"{}\" y=\"{}\" type=\"{close_type}\"{smooth}/>\n",
+                    "      <point x=\"{}\" y=\"{}\" type=\"{close_type}\"{smooth} identifier=\"{}\"/>\n",
                     fmt_num(p[0]),
-                    fmt_num(p[1])
+                    fmt_num(p[1]),
+                    xml_esc(&pt_id),
                 ));
             }
             Segment::Line { id, .. } | Segment::Hyper { id, .. } => {
                 let p = rows[id][0];
+                let pt_id = format!("{}.{id}", contour.id);
                 out.push_str(&format!(
-                    "      <point x=\"{}\" y=\"{}\" type=\"line\"{smooth}/>\n",
+                    "      <point x=\"{}\" y=\"{}\" type=\"line\"{smooth} identifier=\"{}\"/>\n",
                     fmt_num(p[0]),
-                    fmt_num(p[1])
+                    fmt_num(p[1]),
+                    xml_esc(&pt_id),
                 ));
             }
             Segment::Cubic { id, .. } => {
                 let pts = &rows[id];
+                let pt_id = format!("{}.{id}", contour.id);
                 out.push_str(&format!(
                     "      <point x=\"{}\" y=\"{}\"/>\n",
                     fmt_num(pts[0][0]),
@@ -1545,13 +1589,15 @@ fn render_glif_contour(
                     fmt_num(pts[1][1])
                 ));
                 out.push_str(&format!(
-                    "      <point x=\"{}\" y=\"{}\" type=\"curve\"{smooth}/>\n",
+                    "      <point x=\"{}\" y=\"{}\" type=\"curve\"{smooth} identifier=\"{}\"/>\n",
                     fmt_num(pts[2][0]),
-                    fmt_num(pts[2][1])
+                    fmt_num(pts[2][1]),
+                    xml_esc(&pt_id),
                 ));
             }
             Segment::Quad { id, .. } => {
                 let pts = &rows[id];
+                let pt_id = format!("{}.{id}", contour.id);
                 for c in &pts[..pts.len() - 1] {
                     out.push_str(&format!(
                         "      <point x=\"{}\" y=\"{}\"/>\n",
@@ -1561,9 +1607,10 @@ fn render_glif_contour(
                 }
                 let end = pts[pts.len() - 1];
                 out.push_str(&format!(
-                    "      <point x=\"{}\" y=\"{}\" type=\"qcurve\"{smooth}/>\n",
+                    "      <point x=\"{}\" y=\"{}\" type=\"qcurve\"{smooth} identifier=\"{}\"/>\n",
                     fmt_num(end[0]),
-                    fmt_num(end[1])
+                    fmt_num(end[1]),
+                    xml_esc(&pt_id),
                 ));
             }
             Segment::Close { controls } => {
