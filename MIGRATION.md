@@ -4,15 +4,18 @@ This brief summarizes how `lilufo` fits into the Google Fonts toolchain **today*
 
 ## 1. Proven Real-World Benchmarks
 
-Both benchmarks below were migrated and verified end-to-end on [Blocksync](https://github.com/eliheuer/blocksync) (629 glyphs, SIL OFL 1.1) and `examples/01-hoi-kinetic.lilufo.json`:
+All benchmarks below were migrated, compiled, and verified end-to-end on real Google Fonts production sources (**Inter Roman**, 3,017 glyphs, 6 masters; **Blocksync**, 629 glyphs, SIL OFL 1.1) and the `lilufo` HOI lab fonts (`01-hoi-kinetic.lilufo.json`, `04-neogrotesk-a.lilufo`):
 
-| Metric | Legacy UFO 3 + DesignSpace 5 | **`lilufo` (`v0.1`)** | Result |
+| Metric | Legacy UFO 3 / `.glyphspackage` | **`lilufo` (`v0.1`)** | Result |
 | :--- | :--- | :--- | :--- |
+| **Inter Roman (3,017 glyphs, 6 masters, 24 `.fea` includes)** | 21,557 UFO files (15.5 MB) · 3,019 `.glyphspackage` files (6.5 MB) | **52 self-contained files · 11.4 MB** (`other.json` = 4 glyphs) | **414× fewer files than UFO · 58× fewer than `.glyphspackage`** |
+| **Inter Roman `fontc` build & `lilufo verify` parity** | `828,576 B` `.ttf` (requires external `features/` dir) | **`822,752 B` `.ttf` (4.99s self-contained) · 0 mismatches** across 2,852 `cmap`, 3,017 advances & bboxes, `name`, `OS/2`, `fvar`, `GDEF`, multi-script HarfRust shaping | **100% lossless real-world Google Fonts round-trip** |
 | **Blocksync (629 glyphs, `wdth` + `wght`)** | 4,837 files · 19.1 MB + 72-line `build_interpolation.py` | **11 files · 2.3 MB** · 0 custom build scripts | **440× fewer files, 8.3× smaller** |
 | **Blocksync glyph-location parity (630 × 9)** | Reference baseline | **5,670 / 5,670 checks: 0-unit width & bbox diff** | **100% lossless round-trip** |
-| **`fontspector --profile googlefonts`** | Production gate | **131 PASS · 4 WARN · 0 FAIL · 0 FATAL** | **Google Fonts QA clean** |
+| **`fontspector --profile googlefonts` (Blocksync)** | Production gate | **131 PASS · 4 WARN · 0 FAIL · 0 FATAL** | **Google Fonts QA clean** |
 | **Blocksync-HOI (5 axes, 629 glyphs, 20 HOI trajectories)** | ~53k `.glif` files (~230 MB) if authored in UFO 3 | **12 files · 2.7 MB** (+0 extra master folders) | **Exact dual OpenType compilation** |
 | **Blocksync-HOI binary (`sampled_gvar` vs. `avar2_polynomial`)** | 156 sampled masters · **355 KB** `.ttf` | **20 masters (6 hidden `avar` v2 axes) · 207 KB `.ttf`** | **7.8× fewer masters · 42% smaller** |
+| **Neo-Grotesk 2-Axis HOI (`04-neogrotesk-a.lilufo`, `wght`×`opsz`)** | 34 sampled masters (28 peaks) · **8,568 B** `.ttf` | **18 masters (6 hidden `avar` v2 axes) · 5,532 B `.ttf`** | **35% smaller · `<= 0.37u` HarfBuzz parity across both axes + below-default** |
 | **Kinetic HOI (`01-hoi-kinetic.lilufo.json`)** | 64 sampled masters (60 peaks) · 3,868 B | **10 masters (6 hidden `avar` v2 axes) · 3,624 B** | **Exact cubic HOI (`0.02%` arc error)** |
 
 ## 2. Two-Stage Google Fonts Adoption Path

@@ -132,28 +132,23 @@ fn apply_op_to_origin(origin: &mut crate::model::OriginSample, op: &EditOp) -> R
                     to[0] += dx;
                     to[1] += dy;
                 }
-                Segment::Close { .. } | Segment::QuadRing { .. } => {}
+                Segment::Close
+                | Segment::CloseCubic { .. }
+                | Segment::CloseQuad { .. }
+                | Segment::QuadRing { .. } => {}
             }
             if *carry_handles {
                 if matches!(c.segments[idx], Segment::Move { .. })
-                    && let Some(Segment::Close { controls }) = c.segments.last_mut()
-                    && controls.len() == 2
+                    && let Some(Segment::CloseCubic { c2, .. }) = c.segments.last_mut()
                 {
-                    controls[1][0] += dx;
-                    controls[1][1] += dy;
+                    c2[0] += dx;
+                    c2[1] += dy;
                 }
-                if let Some(next) = c.segments.get_mut(idx + 1) {
-                    match next {
-                        Segment::Cubic { c1, .. } => {
-                            c1[0] += dx;
-                            c1[1] += dy;
-                        }
-                        Segment::Close { controls } if controls.len() == 2 => {
-                            controls[0][0] += dx;
-                            controls[0][1] += dy;
-                        }
-                        _ => {}
-                    }
+                if let Some(Segment::Cubic { c1, .. } | Segment::CloseCubic { c1, .. }) =
+                    c.segments.get_mut(idx + 1)
+                {
+                    c1[0] += dx;
+                    c1[1] += dy;
                 }
             }
             Ok(())
@@ -183,10 +178,8 @@ fn apply_op_to_origin(origin: &mut crate::model::OriginSample, op: &EditOp) -> R
                 match &mut c.segments[idx] {
                     Segment::Cubic { c2, .. } => scale(c2),
                     Segment::Move { .. } => {
-                        if let Some(Segment::Close { controls }) = c.segments.last_mut()
-                            && controls.len() == 2
-                        {
-                            scale(&mut controls[1]);
+                        if let Some(Segment::CloseCubic { c2, .. }) = c.segments.last_mut() {
+                            scale(c2);
                         }
                     }
                     _ => {}
@@ -196,8 +189,7 @@ fn apply_op_to_origin(origin: &mut crate::model::OriginSample, op: &EditOp) -> R
                 && let Some(next) = c.segments.get_mut(idx + 1)
             {
                 match next {
-                    Segment::Cubic { c1, .. } => scale(c1),
-                    Segment::Close { controls } if controls.len() == 2 => scale(&mut controls[0]),
+                    Segment::Cubic { c1, .. } | Segment::CloseCubic { c1, .. } => scale(c1),
                     _ => {}
                 }
             }
@@ -251,22 +243,16 @@ fn apply_op_to_origin(origin: &mut crate::model::OriginSample, op: &EditOp) -> R
                 match &mut c.segments[idx] {
                     Segment::Cubic { c2, .. } => snap(c2),
                     Segment::Move { .. } => {
-                        if let Some(Segment::Close { controls }) = c.segments.last_mut()
-                            && controls.len() == 2
-                        {
-                            snap(&mut controls[1]);
+                        if let Some(Segment::CloseCubic { c2, .. }) = c.segments.last_mut() {
+                            snap(c2);
                         }
                     }
                     _ => {}
                 }
-                if let Some(next) = c.segments.get_mut(idx + 1) {
-                    match next {
-                        Segment::Cubic { c1, .. } => snap(c1),
-                        Segment::Close { controls } if controls.len() == 2 => {
-                            snap(&mut controls[0])
-                        }
-                        _ => {}
-                    }
+                if let Some(Segment::Cubic { c1, .. } | Segment::CloseCubic { c1, .. }) =
+                    c.segments.get_mut(idx + 1)
+                {
+                    snap(c1);
                 }
             }
             Ok(())
@@ -330,7 +316,7 @@ fn apply_op_to_sample(
                                 pts[0][1] += dy;
                             }
                         }
-                        Segment::Close { controls } if controls.len() == 2 => {
+                        Segment::CloseCubic { .. } => {
                             if let Some(pts) = rows.get_mut("Z")
                                 && pts.len() == 2
                             {
@@ -394,7 +380,12 @@ fn shift_segment_x(seg: &mut Segment, dx: f64) {
             }
             to[0] += dx;
         }
-        Segment::Close { controls } | Segment::QuadRing { controls, .. } => {
+        Segment::Close => {}
+        Segment::CloseCubic { c1, c2 } => {
+            c1[0] += dx;
+            c2[0] += dx;
+        }
+        Segment::CloseQuad { controls } | Segment::QuadRing { controls, .. } => {
             for c in controls {
                 c[0] += dx;
             }

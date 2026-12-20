@@ -11,12 +11,13 @@ use skrifa::instance::{LocationRef, Size};
 use skrifa::raw::TableProvider;
 use skrifa::raw::tables::os2::SelectionFlags;
 use skrifa::setting::VariationSetting;
+use skrifa::string::StringId;
 use skrifa::{FontRef, GlyphId, MetadataProvider, Tag};
 
 use crate::canonical::sha256_bytes_hex;
 use crate::model::{
-    AxesDocument, CoordMap, LocationSpec, ProductionBaseline, ShapedGlyphExpectation,
-    ShapingAssertion, VerticalMetrics,
+    AxesDocument, CoordMap, FvarAxisBaseline, LocationSpec, Os2FlagsBaseline, ProductionBaseline,
+    ShapedGlyphExpectation, ShapingAssertion, VerticalMetrics,
 };
 
 /// Options controlling Surgical Hotfix binary verification.
@@ -112,15 +113,24 @@ pub fn capture_production_baseline(
         });
     }
 
+    let names = read_locked_names(&font);
+    let os2_flags = read_os2_flags(&font);
+    let fvar_axes = read_fvar_axes(&font);
+    let glyph_bboxes = read_glyph_bboxes(&font, &glyph_names, glyph_count);
+
     Ok(ProductionBaseline {
         served_ttf_sha256: sha256_bytes_hex(ttf_bytes),
         captured_date: captured_date.to_owned(),
         style: None,
         vertical_metrics: vm,
         style_vertical_metrics: BTreeMap::new(),
+        names,
+        os2_flags,
+        fvar_axes,
         stat_digest: None,
         cmap,
         advances,
+        glyph_bboxes,
         shaping,
     })
 }
@@ -339,8 +349,165 @@ pub fn verify_binary_against_baseline(
         }
     }
 
+    // 5. Locked OpenType `name` IDs ("1", "2", "4", "6", "16", "17").
+    if !baseline.names.is_empty() {
+        let actual_names = read_locked_names(&font);
+        for (id, exp_val) in &baseline.names {
+            match actual_names.get(id) {
+                Some(act_val) if act_val == exp_val => {}
+                other => report.mismatches.push(BaselineMismatch {
+                    category: "name_table",
+                    subject: format!("nameID={id}"),
+                    expected: exp_val.clone(),
+                    actual: other.cloned().unwrap_or_else(|| "<missing>".to_owned()),
+                }),
+            }
+        }
+    }
+
+    // 6. Locked `OS/2` flags (`usWeightClass`, `usWidthClass`, `fsType`, `fsSelection`).
+    if let Some(exp_os2) = &baseline.os2_flags {
+        match read_os2_flags(&font) {
+            None => report.mismatches.push(BaselineMismatch {
+                category: "os2_flags",
+                subject: "OS/2".to_owned(),
+                expected: format!("{exp_os2:?}"),
+                actual: "<missing>".to_owned(),
+            }),
+            Some(act_os2) => {
+                for (field, e, a) in [
+                    ("weight_class", exp_os2.weight_class, act_os2.weight_class),
+                    ("width_class", exp_os2.width_class, act_os2.width_class),
+                    ("fs_type", exp_os2.fs_type, act_os2.fs_type),
+                    ("fs_selection", exp_os2.fs_selection, act_os2.fs_selection),
+                ] {
+                    if e != a {
+                        report.mismatches.push(BaselineMismatch {
+                            category: "os2_flags",
+                            subject: field.to_owned(),
+                            expected: e.to_string(),
+                            actual: a.to_string(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // 7. Locked `fvar` axis ranges.
+    if !baseline.fvar_axes.is_empty() {
+        let actual_axes = read_fvar_axes(&font);
+        for exp_ax in &baseline.fvar_axes {
+            match actual_axes.iter().find(|a| a.tag == exp_ax.tag) {
+                None => report.mismatches.push(BaselineMismatch {
+                    category: "fvar_axis",
+                    subject: exp_ax.tag.clone(),
+                    expected: format!("{}/{}/{}", exp_ax.min, exp_ax.default, exp_ax.max),
+                    actual: "<missing>".to_owned(),
+                }),
+                Some(act_ax)
+                    if (act_ax.min - exp_ax.min).abs() > 1e-3
+                        || (act_ax.default - exp_ax.default).abs() > 1e-3
+                        || (act_ax.max - exp_ax.max).abs() > 1e-3 =>
+                {
+                    report.mismatches.push(BaselineMismatch {
+                        category: "fvar_axis",
+                        subject: exp_ax.tag.clone(),
+                        expected: format!("{}/{}/{}", exp_ax.min, exp_ax.default, exp_ax.max),
+                        actual: format!("{}/{}/{}", act_ax.min, act_ax.default, act_ax.max),
+                    });
+                }
+                Some(_) => {}
+            }
+        }
+    }
+
+    // 8. Untouched-glyph bounding box lock at default location.
+    if !baseline.glyph_bboxes.is_empty() {
+        let actual_bboxes = read_glyph_bboxes(&font, &glyph_names, glyph_count);
+        for (gname, exp_bb) in &baseline.glyph_bboxes {
+            match actual_bboxes.get(gname) {
+                None => report.mismatches.push(BaselineMismatch {
+                    category: "glyph_bbox",
+                    subject: gname.clone(),
+                    expected: format!("{exp_bb:?}"),
+                    actual: "<missing>".to_owned(),
+                }),
+                Some(act_bb) if (0..4).any(|i| (act_bb[i] - exp_bb[i]).abs() > opts.tolerance) => {
+                    report.mismatches.push(BaselineMismatch {
+                        category: "glyph_bbox",
+                        subject: gname.clone(),
+                        expected: format!("{exp_bb:?}"),
+                        actual: format!("{act_bb:?}"),
+                    });
+                }
+                Some(_) => {}
+            }
+        }
+    }
+
     report.ok = report.mismatches.is_empty();
     Ok(report)
+}
+
+fn read_locked_names(font: &FontRef<'_>) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for id in [1u16, 2, 4, 6, 16, 17] {
+        let strings = font.localized_strings(StringId::new(id));
+        if let Some(s) = strings
+            .english_or_first()
+            .map(|ls| ls.chars().collect::<String>())
+        {
+            out.insert(id.to_string(), s);
+        }
+    }
+    out
+}
+
+fn read_os2_flags(font: &FontRef<'_>) -> Option<Os2FlagsBaseline> {
+    let os2 = font.os2().ok()?;
+    Some(Os2FlagsBaseline {
+        weight_class: os2.us_weight_class(),
+        width_class: os2.us_width_class(),
+        fs_type: os2.fs_type(),
+        fs_selection: os2.fs_selection().bits(),
+    })
+}
+
+fn read_fvar_axes(font: &FontRef<'_>) -> Vec<FvarAxisBaseline> {
+    font.axes()
+        .iter()
+        .map(|ax| FvarAxisBaseline {
+            tag: ax.tag().to_string(),
+            min: f64::from(ax.min_value()),
+            default: f64::from(ax.default_value()),
+            max: f64::from(ax.max_value()),
+        })
+        .collect()
+}
+
+fn read_glyph_bboxes(
+    font: &FontRef<'_>,
+    glyph_names: &skrifa::GlyphNames<'_>,
+    glyph_count: u32,
+) -> BTreeMap<String, [i32; 4]> {
+    let mut out = BTreeMap::new();
+    let metrics = font.glyph_metrics(Size::unscaled(), LocationRef::default());
+    for gid_u32 in 0..glyph_count {
+        let gid = GlyphId::new(gid_u32);
+        if let Some(bb) = metrics.bounds(gid) {
+            out.insert(
+                glyph_name(glyph_names, gid),
+                [
+                    bb.x_min.round() as i32,
+                    bb.y_min.round() as i32,
+                    bb.x_max.round() as i32,
+                    bb.y_max.round() as i32,
+                ],
+            );
+        }
+    }
+    out
 }
 
 fn read_vertical_metrics(font: &FontRef<'_>) -> Result<VerticalMetrics, String> {

@@ -27,4 +27,7 @@ pub struct FeaturesDocument {
     /// Materialized `.fea` files (`features/generated/<name>.fea`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub generated: BTreeMap<String, String>,
+    /// Handwritten modular `.fea` files referenced by `include(...)` directives (`features/includes/<rel_path>`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub includes: BTreeMap<String, String>,
 }

@@ -12,7 +12,7 @@ use crate::model::hoi::{
 };
 use crate::model::{
     AxesDocument, Contour, CoordMap, Document, Glyph, KerningTable, Sample, SampleInterpolation,
-    Segment, VarcComponent,
+    Segment, TangentAxis, TangentConstraint, VarcComponent,
 };
 
 /// Raw evaluated coordinate rows (`contour_id -> segment_key -> [[x, y], ...]`).
@@ -22,6 +22,7 @@ pub type ContourRows = BTreeMap<String, BTreeMap<String, Vec<[f64; 2]>>>;
 #[derive(Clone, Debug)]
 pub struct EvaluatedGlyph {
     pub width: f64,
+    pub v_advance: Option<f64>,
     pub anchors: BTreeMap<String, [f64; 2]>,
     pub components: Vec<VarcComponent>,
     pub contours: Vec<EvaluatedContour>,
@@ -418,7 +419,7 @@ pub fn evaluate_kerning(
         let mut has_origin = false;
 
         for (loc_key_str, &val) in &pair.2 {
-            let loc = crate::model::LocationSpec::Bookmark(loc_key_str.clone()).resolve(axes)?;
+            let loc = resolve_kerning_location_key(loc_key_str, axes)?;
             let norm = normalize_location(axes, &default_loc, &loc);
             if norm.is_empty() {
                 has_origin = true;
@@ -467,6 +468,31 @@ pub fn evaluate_kerning(
         }
     }
     Ok(out)
+}
+
+/// Resolve a kerning value key: either a `@bookmark` alias or a canonical coordinate string
+/// such as `"wght=700,opsz=8"` (spec §11.1).
+fn resolve_kerning_location_key(
+    key: &str,
+    axes: Option<&AxesDocument>,
+) -> Result<CoordMap, String> {
+    let trimmed = key.trim();
+    if trimmed.contains('=') {
+        let mut out = CoordMap::new();
+        for part in trimmed.split(',').filter(|s| !s.trim().is_empty()) {
+            let (tag, raw) = part
+                .split_once('=')
+                .ok_or_else(|| format!("invalid kerning coordinate key {key:?}"))?;
+            let val: f64 = raw
+                .trim()
+                .parse()
+                .map_err(|_| format!("invalid number {raw:?} in kerning key {key:?}"))?;
+            out.insert(tag.trim().to_owned(), val);
+        }
+        Ok(out)
+    } else {
+        crate::model::LocationSpec::Bookmark(trimmed.to_owned()).resolve(axes)
+    }
 }
 
 fn evaluate_glyph_inner(
@@ -576,6 +602,7 @@ fn evaluate_glyph_inner(
     }
 
     let mut width = current.width;
+    let mut v_advance = glyph.origin.v_advance;
     let mut anchors = current.anchors;
     let mut coords = current.rows;
     let mut components: Vec<VarcComponent> = glyph
@@ -620,6 +647,11 @@ fn evaluate_glyph_inner(
         }
         if let Some(dw) = deltas.width {
             width += weight * dw;
+        }
+        if let Some(dv) = deltas.v_advance
+            && let Some(va) = v_advance.as_mut()
+        {
+            *va += weight * dv;
         }
         for (name, delta) in &deltas.anchors {
             if let Some(cur) = anchors.get_mut(name) {
@@ -688,6 +720,8 @@ fn evaluate_glyph_inner(
         let eval_p1 = evaluate_linear_glyph(glyph, axes, &loc_upper)?;
         let base_p0 = collect_target_positions(&glyph.origin.contours, &eval_p0);
         let base_p1 = collect_target_positions(&glyph.origin.contours, &eval_p1);
+        let pre_coords =
+            (traj.handle_policy == HandlePolicy::ProportionalChord).then(|| coords.clone());
 
         match &traj.curve {
             TrajectoryCurve::QuadraticBezier { controls } => {
@@ -702,13 +736,18 @@ fn evaluate_glyph_inner(
                             TrajectoryFrame::World => *ctrl,
                             TrajectoryFrame::Chord => chord_to_world(p0, p1, *ctrl),
                         };
-                        let (c1, c2) = quad_to_cubic_controls(p0, q_world, p1);
+                        let (mut c1, mut c2) = quad_to_cubic_controls(p0, q_world, p1);
+                        enforce_trajectory_joins(
+                            glyph, axes, &query, traj, &target, a0, a1, p0, p1, &mut c1, &mut c2,
+                        );
                         let (dc1, dc2) = nonlinear_deviations(p0, c1, c2, p1);
                         let dev = evaluate_multi_axis_deviation(dc1, dc2, s, s_perp);
-                        let carry = traj.handle_policy != HandlePolicy::Explicit;
+                        let carry = traj.handle_policy == HandlePolicy::FollowNode;
                         apply_trajectory_delta(
                             &glyph.origin.contours,
                             &mut coords,
+                            &mut width,
+                            &mut v_advance,
                             &mut anchors,
                             &mut components,
                             &target,
@@ -726,19 +765,24 @@ fn evaluate_glyph_inner(
                         else {
                             continue;
                         };
-                        let (c1, c2) = match traj.frame {
+                        let (mut c1, mut c2) = match traj.frame {
                             TrajectoryFrame::World => (*ctrl1, *ctrl2),
                             TrajectoryFrame::Chord => (
                                 chord_to_world(p0, p1, *ctrl1),
                                 chord_to_world(p0, p1, *ctrl2),
                             ),
                         };
+                        enforce_trajectory_joins(
+                            glyph, axes, &query, traj, &target, a0, a1, p0, p1, &mut c1, &mut c2,
+                        );
                         let (dc1, dc2) = nonlinear_deviations(p0, c1, c2, p1);
                         let dev = evaluate_multi_axis_deviation(dc1, dc2, s, s_perp);
-                        let carry = traj.handle_policy != HandlePolicy::Explicit;
+                        let carry = traj.handle_policy == HandlePolicy::FollowNode;
                         apply_trajectory_delta(
                             &glyph.origin.contours,
                             &mut coords,
+                            &mut width,
+                            &mut v_advance,
                             &mut anchors,
                             &mut components,
                             &target,
@@ -815,6 +859,9 @@ fn evaluate_glyph_inner(
                 }
             }
         }
+        if let Some(before) = pre_coords {
+            apply_proportional_chord_handles(&glyph.origin.contours, &before, &mut coords);
+        }
     }
 
     // 4. Reconstruct exact `kurbo::BezPath` contours.
@@ -831,6 +878,7 @@ fn evaluate_glyph_inner(
 
     Ok(EvaluatedGlyph {
         width,
+        v_advance,
         anchors,
         components,
         contours: out_contours,
@@ -876,8 +924,7 @@ pub(crate) fn collect_target_positions(
                     }
                 }
                 Segment::Move { .. } => {
-                    if let Some(Segment::Close { controls }) = contour.segments.last()
-                        && controls.len() == 2
+                    if matches!(contour.segments.last(), Some(Segment::CloseCubic { .. }))
                         && let Some(pts) = rows.get("Z")
                         && pts.len() == 2
                     {
@@ -895,7 +942,7 @@ pub(crate) fn collect_target_positions(
                             map.insert(format!("{}.{nid}.out", contour.id), pts[0]);
                         }
                     }
-                    Segment::Close { controls } if controls.len() == 2 => {
+                    Segment::CloseCubic { .. } => {
                         if let Some(pts) = rows.get("Z")
                             && pts.len() == 2
                         {
@@ -907,11 +954,17 @@ pub(crate) fn collect_target_positions(
             }
         }
     }
+    map.insert("metric:width".into(), [eval.width, 0.0]);
+    if let Some(va) = eval.v_advance {
+        map.insert("metric:v_advance".into(), [va, 0.0]);
+    }
     for (aname, pos) in &eval.anchors {
         map.insert(format!("anchor:{aname}"), *pos);
     }
     for comp in &eval.components {
         map.insert(format!("component:{}", comp.id), comp.translate);
+        map.insert(format!("component:{}.rotate", comp.id), [comp.rotate, 0.0]);
+        map.insert(format!("component:{}.scale", comp.id), comp.scale);
     }
     map
 }
@@ -928,15 +981,28 @@ fn expand_target_keys(pattern: &str, positions: &BTreeMap<String, [f64; 2]>) -> 
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_trajectory_delta(
     contours: &[Contour],
     coords: &mut BTreeMap<String, BTreeMap<String, Vec<[f64; 2]>>>,
+    width: &mut f64,
+    v_advance: &mut Option<f64>,
     anchors: &mut BTreeMap<String, [f64; 2]>,
     components: &mut [VarcComponent],
     target: &str,
     delta: [f64; 2],
     carry_handles: bool,
 ) {
+    if target == "metric:width" {
+        *width += delta[0];
+        return;
+    }
+    if target == "metric:v_advance" {
+        if let Some(va) = v_advance.as_mut() {
+            *va += delta[0];
+        }
+        return;
+    }
     if let Some(aname) = target.strip_prefix("anchor:") {
         if let Some(pos) = anchors.get_mut(aname) {
             pos[0] += delta[0];
@@ -944,8 +1010,23 @@ fn apply_trajectory_delta(
         }
         return;
     }
-    if let Some(cid) = target.strip_prefix("component:") {
-        if let Some(comp) = components.iter_mut().find(|c| c.id == cid) {
+    if let Some(comp_spec) = target.strip_prefix("component:") {
+        if let Some(cid) = comp_spec.strip_suffix(".rotate") {
+            if let Some(comp) = components.iter_mut().find(|c| c.id == cid) {
+                comp.rotate += delta[0];
+                comp.affine = None;
+            }
+            return;
+        }
+        if let Some(cid) = comp_spec.strip_suffix(".scale") {
+            if let Some(comp) = components.iter_mut().find(|c| c.id == cid) {
+                comp.scale[0] += delta[0];
+                comp.scale[1] += delta[1];
+                comp.affine = None;
+            }
+            return;
+        }
+        if let Some(comp) = components.iter_mut().find(|c| c.id == comp_spec) {
             comp.translate[0] += delta[0];
             comp.translate[1] += delta[1];
             if let Some(m) = comp.affine.as_mut() {
@@ -958,8 +1039,286 @@ fn apply_trajectory_delta(
     apply_node_delta(contours, coords, target, delta, carry_handles);
 }
 
-/// Apply normative Catmull-Rom cubic Hermite smooth deviation along any 1D axis chain
-/// containing one or more `SampleInterpolation::HoiPassThrough` full samples (spec §9.1).
+/// Apply `HandlePolicy::ProportionalChord`: for every cubic segment whose endpoints moved under HOI,
+/// transform its incoming/outgoing cubic handles by the similarity map (scale + rotation) carrying
+/// the pre-HOI segment chord onto the post-HOI chord, then honor explicit H/V tangent locks.
+fn apply_proportional_chord_handles(
+    contours: &[Contour],
+    before: &ContourRows,
+    after: &mut ContourRows,
+) {
+    let similarity_map = |a0: [f64; 2],
+                          b0: [f64; 2],
+                          a1: [f64; 2],
+                          b1: [f64; 2],
+                          h0: [f64; 2],
+                          anchor0: [f64; 2],
+                          anchor1: [f64; 2]|
+     -> [f64; 2] {
+        let v0 = [b0[0] - a0[0], b0[1] - a0[1]];
+        let v1 = [b1[0] - a1[0], b1[1] - a1[1]];
+        let len0 = v0[0].hypot(v0[1]);
+        let len1 = v1[0].hypot(v1[1]);
+        let rel = [h0[0] - anchor0[0], h0[1] - anchor0[1]];
+        if len0 < 1e-6 || len1 < 1e-6 {
+            return [anchor1[0] + rel[0], anchor1[1] + rel[1]];
+        }
+        let scale = len1 / len0;
+        let dtheta = v1[1].atan2(v1[0]) - v0[1].atan2(v0[0]);
+        let (sin_t, cos_t) = dtheta.sin_cos();
+        [
+            anchor1[0] + scale * (cos_t * rel[0] - sin_t * rel[1]),
+            anchor1[1] + scale * (sin_t * rel[0] + cos_t * rel[1]),
+        ]
+    };
+    let snap_tangent = |handle: &mut [f64; 2],
+                        anchor: [f64; 2],
+                        tangent: Option<TangentConstraint>| match tangent {
+        Some(TangentConstraint::Axis(TangentAxis::Horizontal)) => handle[1] = anchor[1],
+        Some(TangentConstraint::Axis(TangentAxis::Vertical)) => handle[0] = anchor[0],
+        _ => {}
+    };
+
+    for contour in contours {
+        let (Some(pre_rows), Some(cur_rows)) =
+            (before.get(&contour.id), after.get_mut(&contour.id))
+        else {
+            continue;
+        };
+        let mut prev_id: Option<&str> = None;
+        let mut prev_tangent: Option<TangentConstraint> = None;
+        let mut start_id: Option<&str> = None;
+        let mut start_tangent: Option<TangentConstraint> = None;
+
+        for seg in &contour.segments {
+            match seg {
+                Segment::Move { id, attrs, .. } => {
+                    prev_id = Some(id.as_str());
+                    prev_tangent = attrs.as_ref().and_then(|a| a.tangent);
+                    start_id = prev_id;
+                    start_tangent = prev_tangent;
+                }
+                Segment::Cubic { id, attrs, .. } => {
+                    if let Some(a_id) = prev_id
+                        && let (Some(pa0), Some(pa1), Some(pb0), Some(pb1)) = (
+                            pre_rows.get(a_id).and_then(|r| r.last()).copied(),
+                            cur_rows.get(a_id).and_then(|r| r.last()).copied(),
+                            pre_rows.get(id.as_str()).and_then(|r| r.last()).copied(),
+                            cur_rows.get(id.as_str()).and_then(|r| r.last()).copied(),
+                        )
+                        && ((pa0[0] - pa1[0]).abs() > 1e-6
+                            || (pa0[1] - pa1[1]).abs() > 1e-6
+                            || (pb0[0] - pb1[0]).abs() > 1e-6
+                            || (pb0[1] - pb1[1]).abs() > 1e-6)
+                        && let (Some(pre_c), Some(cur_c)) =
+                            (pre_rows.get(id.as_str()), cur_rows.get_mut(id.as_str()))
+                        && pre_c.len() == 3
+                        && cur_c.len() == 3
+                    {
+                        let mut c1 = similarity_map(pa0, pb0, pa1, pb1, pre_c[0], pa0, pa1);
+                        let mut c2 = similarity_map(pa0, pb0, pa1, pb1, pre_c[1], pb0, pb1);
+                        snap_tangent(&mut c1, pa1, prev_tangent);
+                        snap_tangent(&mut c2, pb1, attrs.as_ref().and_then(|a| a.tangent));
+                        cur_c[0] = c1;
+                        cur_c[1] = c2;
+                    }
+                    prev_id = Some(id.as_str());
+                    prev_tangent = attrs.as_ref().and_then(|a| a.tangent);
+                }
+                Segment::CloseCubic { .. } => {
+                    if let (Some(a_id), Some(b_id)) = (prev_id, start_id)
+                        && let (Some(pa0), Some(pa1), Some(pb0), Some(pb1)) = (
+                            pre_rows.get(a_id).and_then(|r| r.last()).copied(),
+                            cur_rows.get(a_id).and_then(|r| r.last()).copied(),
+                            pre_rows.get(b_id).and_then(|r| r.last()).copied(),
+                            cur_rows.get(b_id).and_then(|r| r.last()).copied(),
+                        )
+                        && ((pa0[0] - pa1[0]).abs() > 1e-6
+                            || (pa0[1] - pa1[1]).abs() > 1e-6
+                            || (pb0[0] - pb1[0]).abs() > 1e-6
+                            || (pb0[1] - pb1[1]).abs() > 1e-6)
+                        && let (Some(pre_z), Some(cur_z)) =
+                            (pre_rows.get("Z"), cur_rows.get_mut("Z"))
+                        && pre_z.len() == 2
+                        && cur_z.len() == 2
+                    {
+                        let mut c1 = similarity_map(pa0, pb0, pa1, pb1, pre_z[0], pa0, pa1);
+                        let mut c2 = similarity_map(pa0, pb0, pa1, pb1, pre_z[1], pb0, pb1);
+                        snap_tangent(&mut c1, pa1, prev_tangent);
+                        snap_tangent(&mut c2, pb1, start_tangent);
+                        cur_z[0] = c1;
+                        cur_z[1] = c2;
+                    }
+                }
+                _ => {
+                    if let Some((id, _)) = seg.on_curve() {
+                        prev_id = Some(id);
+                        prev_tangent = seg.attrs().and_then(|a| a.tangent);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Enforce optional `join_lower` / `join_upper` (`"c1"` / `"g1"` / `"g1_smooth"`) continuity
+/// between consecutive trajectory spans sharing an interior knot on the same axis.
+#[allow(clippy::too_many_arguments)]
+fn enforce_trajectory_joins(
+    glyph: &Glyph,
+    axes: Option<&AxesDocument>,
+    query: &CoordMap,
+    traj: &crate::model::hoi::Trajectory,
+    target: &str,
+    a0: f64,
+    a1: f64,
+    p0: [f64; 2],
+    p1: [f64; 2],
+    c1: &mut [f64; 2],
+    c2: &mut [f64; 2],
+) {
+    let h_self = (a1 - a0).abs();
+    if h_self < 1e-9 {
+        return;
+    }
+    type CubicWorld = ([f64; 2], [f64; 2], [f64; 2], [f64; 2]);
+    let neighbor_controls =
+        |other: &crate::model::hoi::Trajectory, oa0: f64, oa1: f64| -> Option<CubicWorld> {
+            let mut l0 = query.clone();
+            l0.insert(other.axis.clone(), oa0);
+            let mut l1 = query.clone();
+            l1.insert(other.axis.clone(), oa1);
+            let e0 = evaluate_linear_glyph(glyph, axes, &l0).ok()?;
+            let e1 = evaluate_linear_glyph(glyph, axes, &l1).ok()?;
+            let m0 = collect_target_positions(&glyph.origin.contours, &e0);
+            let m1 = collect_target_positions(&glyph.origin.contours, &e1);
+            let (&op0, &op1) = (m0.get(target)?, m1.get(target)?);
+            match &other.curve {
+                TrajectoryCurve::CubicBezier { controls } => {
+                    let [oc1, oc2] = controls.get(target)?;
+                    let (w1, w2) = match other.frame {
+                        TrajectoryFrame::World => (*oc1, *oc2),
+                        TrajectoryFrame::Chord => (
+                            chord_to_world(op0, op1, *oc1),
+                            chord_to_world(op0, op1, *oc2),
+                        ),
+                    };
+                    Some((op0, w1, w2, op1))
+                }
+                TrajectoryCurve::QuadraticBezier { controls } => {
+                    let oc = controls.get(target)?;
+                    let qw = match other.frame {
+                        TrajectoryFrame::World => *oc,
+                        TrajectoryFrame::Chord => chord_to_world(op0, op1, *oc),
+                    };
+                    let (w1, w2) = quad_to_cubic_controls(op0, qw, op1);
+                    Some((op0, w1, w2, op1))
+                }
+                TrajectoryCurve::CircularArc { .. } => None,
+            }
+        };
+
+    if let Some(kind) = traj.join_lower.as_deref()
+        && matches!(kind, "c1" | "g1" | "g1_smooth")
+    {
+        for other in &glyph.trajectories {
+            if other.id == traj.id || other.axis != traj.axis || other.suspended.is_some() {
+                continue;
+            }
+            let (Ok(ol0), Ok(ol1)) = (other.span[0].resolve(axes), other.span[1].resolve(axes))
+            else {
+                continue;
+            };
+            let oa0 = ol0.get(&other.axis).copied().unwrap_or(0.0);
+            let oa1 = ol1.get(&other.axis).copied().unwrap_or(0.0);
+            let h_other = (oa1 - oa0).abs();
+            if (oa1 - a0).abs() > 1e-4 || h_other < 1e-9 {
+                continue;
+            }
+            if let Some((_, _, other_c2, other_p1)) = neighbor_controls(other, oa0, oa1) {
+                let v_in = [
+                    3.0 * (other_p1[0] - other_c2[0]) / h_other,
+                    3.0 * (other_p1[1] - other_c2[1]) / h_other,
+                ];
+                let v_out = [
+                    3.0 * (c1[0] - p0[0]) / h_self,
+                    3.0 * (c1[1] - p0[1]) / h_self,
+                ];
+                let mutual = other
+                    .join_upper
+                    .as_deref()
+                    .is_some_and(|j| matches!(j, "c1" | "g1" | "g1_smooth"));
+                let v = if mutual {
+                    [0.5 * (v_in[0] + v_out[0]), 0.5 * (v_in[1] + v_out[1])]
+                } else {
+                    v_in
+                };
+                if kind == "c1" {
+                    *c1 = [p0[0] + (h_self / 3.0) * v[0], p0[1] + (h_self / 3.0) * v[1]];
+                } else {
+                    let vlen = v[0].hypot(v[1]);
+                    let clen = (c1[0] - p0[0]).hypot(c1[1] - p0[1]);
+                    if vlen > 1e-9 {
+                        *c1 = [p0[0] + clen * v[0] / vlen, p0[1] + clen * v[1] / vlen];
+                    }
+                }
+                break;
+            }
+        }
+    }
+
+    if let Some(kind) = traj.join_upper.as_deref()
+        && matches!(kind, "c1" | "g1" | "g1_smooth")
+    {
+        for other in &glyph.trajectories {
+            if other.id == traj.id || other.axis != traj.axis || other.suspended.is_some() {
+                continue;
+            }
+            let (Ok(ol0), Ok(ol1)) = (other.span[0].resolve(axes), other.span[1].resolve(axes))
+            else {
+                continue;
+            };
+            let oa0 = ol0.get(&other.axis).copied().unwrap_or(0.0);
+            let oa1 = ol1.get(&other.axis).copied().unwrap_or(0.0);
+            let h_other = (oa1 - oa0).abs();
+            if (oa0 - a1).abs() > 1e-4 || h_other < 1e-9 {
+                continue;
+            }
+            if let Some((other_p0, other_c1, _, _)) = neighbor_controls(other, oa0, oa1) {
+                let v_in = [
+                    3.0 * (p1[0] - c2[0]) / h_self,
+                    3.0 * (p1[1] - c2[1]) / h_self,
+                ];
+                let v_out = [
+                    3.0 * (other_c1[0] - other_p0[0]) / h_other,
+                    3.0 * (other_c1[1] - other_p0[1]) / h_other,
+                ];
+                let mutual = other
+                    .join_lower
+                    .as_deref()
+                    .is_some_and(|j| matches!(j, "c1" | "g1" | "g1_smooth"));
+                let v = if mutual {
+                    [0.5 * (v_in[0] + v_out[0]), 0.5 * (v_in[1] + v_out[1])]
+                } else {
+                    v_out
+                };
+                if kind == "c1" {
+                    *c2 = [p1[0] - (h_self / 3.0) * v[0], p1[1] - (h_self / 3.0) * v[1]];
+                } else {
+                    let vlen = v[0].hypot(v[1]);
+                    let clen = (p1[0] - c2[0]).hypot(p1[1] - c2[1]);
+                    if vlen > 1e-9 {
+                        *c2 = [p1[0] - clen * v[0] / vlen, p1[1] - clen * v[1] / vlen];
+                    }
+                }
+                break;
+            }
+        }
+    }
+}
+
+/// Apply normative Catmull-Rom cubic Hermite smooth deviation along any 1D or multi-axis
+/// orthogonal slice chain containing one or more `SampleInterpolation::HoiPassThrough` samples (spec §9.1).
 fn apply_hoi_pass_through(
     glyph: &Glyph,
     axes: Option<&AxesDocument>,
@@ -974,9 +1333,7 @@ fn apply_hoi_pass_through(
             && let Ok(loc) = sample.at.resolve(axes)
         {
             let norm = normalize_location(axes, origin_loc, &loc);
-            if norm.len() == 1
-                && let Some((ax, _)) = norm.iter().next()
-            {
+            for ax in norm.keys() {
                 active_axes.insert(ax.clone());
             }
         }
@@ -984,63 +1341,131 @@ fn apply_hoi_pass_through(
 
     for axis_tag in active_axes {
         let q_u = query_norm.get(&axis_tag).copied().unwrap_or(0.0);
-        // Gather all states lying strictly along this single axis (other normalized coords == 0).
-        let mut knots: Vec<(f64, &MasterState)> = full_states
-            .iter()
-            .filter(|st| {
-                st.norm
-                    .iter()
-                    .all(|(k, &v)| k == &axis_tag || v.abs() < 1e-6)
-            })
-            .map(|st| (st.norm.get(&axis_tag).copied().unwrap_or(0.0), st))
-            .collect();
-        if knots.len() < 3 {
+
+        type SliceChain<'a> = (NormalizedLoc, Vec<(f64, &'a MasterState)>);
+        let mut slice_groups: BTreeMap<Vec<(String, i64)>, SliceChain<'_>> = BTreeMap::new();
+        for st in full_states {
+            let mut orth = NormalizedLoc::new();
+            for (k, &v) in &st.norm {
+                if k != &axis_tag && v.abs() >= 1e-6 {
+                    orth.insert(k.clone(), v);
+                }
+            }
+            let key = loc_key(&orth);
+            let u = st.norm.get(&axis_tag).copied().unwrap_or(0.0);
+            slice_groups
+                .entry(key)
+                .or_insert_with(|| (orth, Vec::new()))
+                .1
+                .push((u, st));
+        }
+
+        let mut valid_slices: Vec<(NormalizedLoc, Vec<(f64, &MasterState)>)> = Vec::new();
+        for (_, (orth, mut knots)) in slice_groups {
+            if knots.len() < 3 {
+                continue;
+            }
+            knots.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let has_pt = glyph.samples.iter().any(|s| {
+                s.interpolation == SampleInterpolation::HoiPassThrough
+                    && s.at.resolve(axes).ok().is_some_and(|loc| {
+                        let mut n = normalize_location(axes, origin_loc, &loc);
+                        n.remove(&axis_tag);
+                        loc_key(&n) == loc_key(&orth)
+                    })
+            });
+            if has_pt {
+                valid_slices.push((orth, knots));
+            }
+        }
+        if valid_slices.is_empty() {
             continue;
         }
-        knots.sort_by(|a, b| a.0.total_cmp(&b.0));
 
-        // Find active span `[u_k, u_{k+1}]` containing `q_u`.
-        let Some(k) =
-            (0..knots.len() - 1).find(|&i| q_u > knots[i].0 + 1e-9 && q_u < knots[i + 1].0 - 1e-9)
-        else {
-            continue;
-        };
-        let (u0, st0) = knots[k];
-        let (u1, st1) = knots[k + 1];
-        let s = (q_u - u0) / (u1 - u0);
+        let orth_locs: Vec<NormalizedLoc> = valid_slices.iter().map(|(o, _)| o.clone()).collect();
+        let mut slice_weights: Vec<f64> = Vec::with_capacity(valid_slices.len());
+        for (idx, (orth, _)) in valid_slices.iter().enumerate() {
+            if valid_slices.len() == 1 && orth.is_empty() {
+                slice_weights.push(1.0);
+                continue;
+            }
+            let mut w = 1.0;
+            for (ax, &v_s) in orth {
+                let qv = query_norm.get(ax).copied().unwrap_or(0.0);
+                if v_s > 0.0 {
+                    w *= tent_scalar(0.0, v_s, 1.0 + 1e-6, qv);
+                } else {
+                    w *= tent_scalar(-1.0 - 1e-6, v_s, 0.0, qv);
+                }
+            }
+            if orth.is_empty() {
+                let other_sum: f64 = orth_locs
+                    .iter()
+                    .enumerate()
+                    .filter(|&(j, o)| j != idx && !o.is_empty())
+                    .map(|(_, o)| {
+                        o.iter().fold(1.0, |acc, (ax, &vs)| {
+                            let qv = query_norm.get(ax).copied().unwrap_or(0.0);
+                            acc * if vs > 0.0 {
+                                tent_scalar(0.0, vs, 1.0 + 1e-6, qv)
+                            } else {
+                                tent_scalar(-1.0 - 1e-6, vs, 0.0, qv)
+                            }
+                        })
+                    })
+                    .sum();
+                w = (1.0 - other_sum).clamp(0.0, 1.0);
+            }
+            slice_weights.push(w);
+        }
 
-        for (cid, rows0) in &st0.rows {
-            let (Some(rows1), Some(cur_rows)) = (st1.rows.get(cid), coords.get_mut(cid)) else {
+        for ((_, knots), slice_w) in valid_slices.into_iter().zip(slice_weights) {
+            if slice_w.abs() < 1e-9 {
+                continue;
+            }
+            let Some(k) = (0..knots.len() - 1)
+                .find(|&i| q_u > knots[i].0 + 1e-9 && q_u < knots[i + 1].0 - 1e-9)
+            else {
                 continue;
             };
-            for (key, pts0) in rows0 {
-                let (Some(pts1), Some(cur_pts)) = (rows1.get(key), cur_rows.get_mut(key)) else {
+            let (u0, st0) = knots[k];
+            let (u1, st1) = knots[k + 1];
+            let s = (q_u - u0) / (u1 - u0);
+
+            for (cid, rows0) in &st0.rows {
+                let (Some(rows1), Some(cur_rows)) = (st1.rows.get(cid), coords.get_mut(cid)) else {
                     continue;
                 };
-                for idx in 0..cur_pts.len() {
-                    let p0 = pts0[idx];
-                    let p1 = pts1[idx];
-                    let prev = k.checked_sub(1).and_then(|pi| {
-                        knots[pi]
-                            .1
-                            .rows
-                            .get(cid)
-                            .and_then(|r| r.get(key))
-                            .and_then(|pts| pts.get(idx))
-                            .map(|&p| (knots[pi].0, p))
-                    });
-                    let next = knots.get(k + 2).and_then(|(un, stn)| {
-                        stn.rows
-                            .get(cid)
-                            .and_then(|r| r.get(key))
-                            .and_then(|pts| pts.get(idx))
-                            .map(|&p| (*un, p))
-                    });
-                    let (c1, c2) = catmull_rom_hermite_controls(prev, u0, p0, u1, p1, next);
-                    let (dc1, dc2) = nonlinear_deviations(p0, c1, c2, p1);
-                    let dev = evaluate_multi_axis_deviation(dc1, dc2, s, 1.0);
-                    cur_pts[idx][0] += dev[0];
-                    cur_pts[idx][1] += dev[1];
+                for (key, pts0) in rows0 {
+                    let (Some(pts1), Some(cur_pts)) = (rows1.get(key), cur_rows.get_mut(key))
+                    else {
+                        continue;
+                    };
+                    for idx in 0..cur_pts.len() {
+                        let p0 = pts0[idx];
+                        let p1 = pts1[idx];
+                        let prev = k.checked_sub(1).and_then(|pi| {
+                            knots[pi]
+                                .1
+                                .rows
+                                .get(cid)
+                                .and_then(|r| r.get(key))
+                                .and_then(|pts| pts.get(idx))
+                                .map(|&p| (knots[pi].0, p))
+                        });
+                        let next = knots.get(k + 2).and_then(|(un, stn)| {
+                            stn.rows
+                                .get(cid)
+                                .and_then(|r| r.get(key))
+                                .and_then(|pts| pts.get(idx))
+                                .map(|&p| (*un, p))
+                        });
+                        let (c1, c2) = catmull_rom_hermite_controls(prev, u0, p0, u1, p1, next);
+                        let (dc1, dc2) = nonlinear_deviations(p0, c1, c2, p1);
+                        let dev = evaluate_multi_axis_deviation(dc1, dc2, s, slice_w);
+                        cur_pts[idx][0] += dev[0];
+                        cur_pts[idx][1] += dev[1];
+                    }
                 }
             }
         }
@@ -1123,8 +1548,7 @@ fn apply_node_delta(
                 }
             }
             Segment::Move { .. } => {
-                if let Some(Segment::Close { controls }) = contour.segments.last()
-                    && controls.len() == 2
+                if matches!(contour.segments.last(), Some(Segment::CloseCubic { .. }))
                     && let Some(pts) = rows.get_mut("Z")
                     && pts.len() == 2
                 {
@@ -1146,7 +1570,7 @@ fn apply_node_delta(
                         pts[0][1] += delta[1];
                     }
                 }
-                Segment::Close { controls } if controls.len() == 2 => {
+                Segment::CloseCubic { .. } => {
                     if let Some(pts) = rows.get_mut("Z")
                         && pts.len() == 2
                     {
@@ -1214,22 +1638,22 @@ fn build_bezpath(
                 emit_quad_chain(&mut path, ctrls, Point::new(end[0], end[1]));
                 nodes.insert(id.clone(), end);
             }
-            Segment::Close { controls } => {
-                if controls.is_empty() {
-                    path.close_path();
-                } else {
-                    let ctrls = &rows["Z"];
-                    if ctrls.len() == 2 {
-                        path.curve_to(
-                            Point::new(ctrls[0][0], ctrls[0][1]),
-                            Point::new(ctrls[1][0], ctrls[1][1]),
-                            start_pt,
-                        );
-                    } else {
-                        emit_quad_chain(&mut path, ctrls, start_pt);
-                    }
-                    path.close_path();
-                }
+            Segment::Close => {
+                path.close_path();
+            }
+            Segment::CloseCubic { .. } => {
+                let ctrls = &rows["Z"];
+                path.curve_to(
+                    Point::new(ctrls[0][0], ctrls[0][1]),
+                    Point::new(ctrls[1][0], ctrls[1][1]),
+                    start_pt,
+                );
+                path.close_path();
+            }
+            Segment::CloseQuad { .. } => {
+                let ctrls = &rows["Z"];
+                emit_quad_chain(&mut path, ctrls, start_pt);
+                path.close_path();
             }
             Segment::QuadRing { id, .. } => {
                 let ctrls = &rows[id];

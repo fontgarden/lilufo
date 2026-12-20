@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -184,8 +185,12 @@ def ufo_contour_to_lilufo(
         off_buf = []
 
     if not is_open:
+        close_seg_type = pts[0][1]
         if off_buf:
-            segments.append(["Z", *off_buf])
+            if close_seg_type == "curve" and len(off_buf) == 2:
+                segments.append(["ZC", off_buf[0], off_buf[1]])
+            else:
+                segments.append(["ZQ", *off_buf])
             schema.append(("Z", len(off_buf)))
         else:
             segments.append(["Z"])
@@ -263,6 +268,104 @@ def rgba_to_hex(raw: str | None) -> str | None:
         return f"#{r:02x}{g:02x}{b:02x}"
     except ValueError:
         return raw
+
+
+_INCLUDE_RE = re.compile(r'^\s*include\(\s*([^)]+?)\s*\)\s*;', re.MULTILINE)
+
+
+def collect_fea_includes(
+    fea_text: str,
+    search_roots: list[Path],
+    collected: dict[str, str],
+) -> None:
+    """Recursively resolve AFDKO `include(rel/path.fea);` directives into `collected`."""
+    for match in _INCLUDE_RE.finditer(fea_text):
+        raw_rel = match.group(1).strip().strip('"').strip("'")
+        rel_norm = raw_rel.replace("\\", "/").lstrip("./")
+        if not rel_norm or rel_norm.startswith("/") or ".." in Path(rel_norm).parts:
+            continue
+        if rel_norm in collected:
+            continue
+        found: Path | None = None
+        for base in search_roots:
+            cand = base / rel_norm
+            if cand.is_file():
+                found = cand
+                break
+        if found is None:
+            continue
+        text = found.read_text(encoding="utf-8")
+        collected[rel_norm] = text
+        collect_fea_includes(text, [found.parent, *search_roots], collected)
+
+
+def infer_script_from_cp(cp: int) -> str | None:
+    if (
+        0x0041 <= cp <= 0x02AF
+        or 0x1D00 <= cp <= 0x1DBF
+        or 0x1E00 <= cp <= 0x1EFF
+        or 0x2C60 <= cp <= 0x2C7F
+        or 0xA720 <= cp <= 0xA7FF
+        or 0xAB30 <= cp <= 0xAB6F
+        or 0xFB00 <= cp <= 0xFB06
+    ):
+        return "latn"
+    if 0x0370 <= cp <= 0x03FF or 0x1F00 <= cp <= 0x1FFF:
+        return "grek"
+    if 0x0400 <= cp <= 0x052F or 0x2DE0 <= cp <= 0x2DFF or 0xA640 <= cp <= 0xA69F:
+        return "cyrl"
+    if 0x0590 <= cp <= 0x05FF:
+        return "hebr"
+    if (
+        0x0600 <= cp <= 0x06FF
+        or 0x0750 <= cp <= 0x077F
+        or 0x08A0 <= cp <= 0x08FF
+        or 0xFB50 <= cp <= 0xFDFF
+        or 0xFE70 <= cp <= 0xFEFF
+    ):
+        return "arab"
+    if 0x0900 <= cp <= 0x097F:
+        return "deva"
+    if 0x0E00 <= cp <= 0x0E7F:
+        return "thai"
+    if 0x3040 <= cp <= 0x30FF:
+        return "hrkt"
+    if 0x1100 <= cp <= 0x11FF or 0x3130 <= cp <= 0x318F or 0xAC00 <= cp <= 0xD7AF:
+        return "hang"
+    if 0x3400 <= cp <= 0x4DBF or 0x4E00 <= cp <= 0x9FFF:
+        return "hani"
+    return None
+
+
+def extract_hinting(info: Any) -> dict[str, Any] | None:
+    hint: dict[str, Any] = {}
+    gasp_raw = getattr(info, "openTypeGaspRangeRecords", None)
+    if gasp_raw:
+        hint["gasp"] = [
+            {
+                "max_ppem": int(rec["rangeMaxPPEM"]),
+                "behavior": [int(b) for b in rec.get("rangeGaspBehavior", [])],
+            }
+            for rec in gasp_raw
+        ]
+    for ufo_k, lil_k in [
+        ("postscriptBlueValues", "blue_values"),
+        ("postscriptOtherBlues", "other_blues"),
+        ("postscriptFamilyBlues", "family_blues"),
+        ("postscriptFamilyOtherBlues", "family_other_blues"),
+        ("postscriptStemSnapH", "stem_snap_h"),
+        ("postscriptStemSnapV", "stem_snap_v"),
+    ]:
+        vals = getattr(info, ufo_k, None)
+        if vals:
+            hint[lil_k] = [int(round(v)) for v in vals]
+    if getattr(info, "postscriptBlueScale", None) is not None:
+        hint["blue_scale"] = clean_num(info.postscriptBlueScale)
+    if getattr(info, "postscriptBlueShift", None) is not None:
+        hint["blue_shift"] = int(round(info.postscriptBlueShift))
+    if getattr(info, "postscriptBlueFuzz", None) is not None:
+        hint["blue_fuzz"] = int(round(info.postscriptBlueFuzz))
+    return hint or None
 
 
 def import_designspace(ds_path: Path) -> dict[str, Any]:
@@ -408,7 +511,7 @@ def import_designspace(ds_path: Path) -> dict[str, Any]:
         "italic_angle": clean_num(getattr(info, "italicAngle", 0)),
         "vertical_metrics": {
             "locked": True,
-            "use_typo_metrics": (7 in os2_sel) or True,
+            "use_typo_metrics": (7 in os2_sel) if os2_sel else True,
             "typo_ascender": typo_asc,
             "typo_descender": typo_desc,
             "typo_line_gap": typo_gap,
@@ -426,14 +529,62 @@ def import_designspace(ds_path: Path) -> dict[str, Any]:
         ("xHeight", "x_height"),
         ("postscriptUnderlinePosition", "underline_position"),
         ("postscriptUnderlineThickness", "underline_thickness"),
+        ("openTypeOS2StrikeoutPosition", "strikeout_position"),
+        ("openTypeOS2StrikeoutSize", "strikeout_size"),
+        ("openTypeHheaCaretOffset", "caret_offset"),
+        ("openTypeOS2WeightClass", "os2_weight_class"),
+        ("openTypeOS2WidthClass", "os2_width_class"),
     ]:
         val = getattr(info, ufo_k, None)
         if val is not None:
             style_obj[lil_k] = int(round(val))
+    panose = getattr(info, "openTypeOS2Panose", None)
+    if panose and len(panose) == 10:
+        style_obj["os2_panose"] = [int(b) for b in panose]
+    os2_type_bits = getattr(info, "openTypeOS2Type", None)
+    if os2_type_bits is not None:
+        fs_type = 0
+        for bit in os2_type_bits:
+            fs_type |= 1 << int(bit)
+        style_obj["os2_fs_type"] = fs_type
+    hinting = extract_hinting(info)
+    if hinting:
+        style_obj["hinting"] = hinting
 
-    # 3. Read all 7 UFO masters and build unified kerning + glyphs.
+    # 3. Read all UFO masters and build metric_samples + unified kerning + glyphs.
     readers = {bname: UFOReader(root / src.filename) for src, bname in source_bookmarks}
     glyph_sets = {bname: r.getGlyphSet() for bname, r in readers.items()}
+
+    # Capture per-master MVAR metric samples when vertical metrics vary across masters.
+    metric_samples: list[dict[str, Any]] = []
+    for _, bname in source_bookmarks:
+        if bname == default_bookmark:
+            continue
+        m_info = type("Info", (), {})()
+        readers[bname].readInfo(m_info)
+        ms: dict[str, Any] = {"at": f"@{bname}"}
+        changed_metric = False
+        for ufo_k, lil_k in [
+            ("ascender", "ascender"),
+            ("descender", "descender"),
+            ("capHeight", "cap_height"),
+            ("xHeight", "x_height"),
+            ("postscriptUnderlinePosition", "underline_position"),
+            ("postscriptUnderlineThickness", "underline_thickness"),
+            ("openTypeOS2StrikeoutPosition", "strikeout_position"),
+            ("openTypeOS2StrikeoutSize", "strikeout_size"),
+            ("openTypeHheaCaretOffset", "caret_offset"),
+        ]:
+            val = getattr(m_info, ufo_k, None)
+            if val is not None:
+                ival = int(round(val))
+                if style_obj.get(lil_k) != ival:
+                    ms[lil_k] = ival
+                    changed_metric = True
+        if changed_metric:
+            metric_samples.append(ms)
+    if metric_samples:
+        style_obj["metric_samples"] = metric_samples
 
     # Kerning: merge groups and all master kerning pairs keyed by `@bookmark`.
     groups_raw = default_reader.readGroups()
@@ -470,18 +621,44 @@ def import_designspace(ds_path: Path) -> dict[str, Any]:
 
     # Glyphs: topology declared ONCE in `origin`; compatible coordinate rows in `samples`.
     ps_names = dict(lib.get("public.postscriptNames", {}))
+    ot_categories = dict(lib.get("public.openTypeCategories", {}))
     skip_export = set(lib.get("public.skipExportGlyphs", []))
+    # Map UFO `public.unicodeVariationSequences` (`{vs_hex: {base_hex: glyph_name}}`) -> per-glyph list.
+    uvs_by_glyph: dict[str, list[list[str]]] = {}
+    raw_uvs = lib.get("public.unicodeVariationSequences", {})
+    if isinstance(raw_uvs, dict):
+        for vs_hex, bases in sorted(raw_uvs.items()):
+            if not isinstance(bases, dict):
+                continue
+            for base_hex, gname in sorted(bases.items()):
+                uvs_by_glyph.setdefault(str(gname), []).append(
+                    [f"U+{int(str(base_hex), 16):04X}", f"U+{int(str(vs_hex), 16):04X}"]
+                )
     default_gs = glyph_sets[default_bookmark]
     all_glyph_names = list(lib.get("public.glyphOrder", [])) or sorted(default_gs.keys())
     for extra in sorted(default_gs.keys()):
         if extra not in all_glyph_names:
             all_glyph_names.append(extra)
 
-    glyphs_out: dict[str, Any] = {}
+    # First pass: parse default master to build base-glyph script map for unencoded alternates.
+    default_parsed: dict[str, dict[str, Any]] = {}
+    script_by_glyph: dict[str, str] = {}
     for gname in all_glyph_names:
         if gname not in default_gs:
             continue
-        orig_raw = parse_ufo_glyph(default_gs, gname)
+        parsed = parse_ufo_glyph(default_gs, gname)
+        default_parsed[gname] = parsed
+        if parsed["unicodes"]:
+            cp = int(parsed["unicodes"][0].removeprefix("U+"), 16)
+            sc = infer_script_from_cp(cp)
+            if sc:
+                script_by_glyph[gname] = sc
+
+    glyphs_out: dict[str, Any] = {}
+    for gname in all_glyph_names:
+        if gname not in default_parsed:
+            continue
+        orig_raw = default_parsed[gname]
         origin_contours = []
         contour_schemas: list[tuple[str, list[tuple[str, int]]]] = []
         for idx, c_pts in enumerate(orig_raw["contours"]):
@@ -576,6 +753,24 @@ def import_designspace(ds_path: Path) -> dict[str, Any]:
         }
         if orig_raw["unicodes"]:
             glyph_entry["unicodes"] = orig_raw["unicodes"]
+        if gname in uvs_by_glyph:
+            glyph_entry["variation_sequences"] = uvs_by_glyph[gname]
+        inferred_script = script_by_glyph.get(gname)
+        if inferred_script is None:
+            base = gname.split(".", 1)[0]
+            inferred_script = script_by_glyph.get(base)
+            if inferred_script is None:
+                low = base.lower()
+                if "cyrillic" in low or low.endswith("-cy"):
+                    inferred_script = "cyrl"
+                elif "greek" in low or low.endswith("-grek"):
+                    inferred_script = "grek"
+                elif low.endswith("comb") or low.endswith("cmb"):
+                    glyph_entry["category"] = "mark"
+        if inferred_script is not None:
+            glyph_entry["script"] = inferred_script
+        if gname in ot_categories:
+            glyph_entry["opentype_category"] = str(ot_categories[gname])
         if gname in ps_names:
             glyph_entry["production_name"] = ps_names[gname]
         mc = rgba_to_hex(orig_raw["lib"].get("public.markColor"))
@@ -599,7 +794,16 @@ def import_designspace(ds_path: Path) -> dict[str, Any]:
     if kerning_doc:
         doc["kerning"] = kerning_doc
     if features_text and features_text.strip():
-        doc["features"] = {"main_fea": features_text}
+        fea_doc: dict[str, Any] = {"main_fea": features_text}
+        fea_includes: dict[str, str] = {}
+        collect_fea_includes(
+            features_text,
+            [default_ufo_path.parent, default_ufo_path, root.parent],
+            fea_includes,
+        )
+        if fea_includes:
+            fea_doc["includes"] = fea_includes
+        doc["features"] = fea_doc
 
     return doc
 

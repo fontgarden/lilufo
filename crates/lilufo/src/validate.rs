@@ -311,6 +311,22 @@ fn validate_glyph(
                 report.error("invalid_trajectory_span", format!("{tpath}.span"), err);
             }
         }
+        for (field, join) in [
+            ("join_lower", &traj.join_lower),
+            ("join_upper", &traj.join_upper),
+        ] {
+            if let Some(kind) = join
+                && !matches!(kind.as_str(), "corner" | "g1" | "g1_smooth" | "c1")
+            {
+                report.error(
+                    "invalid_trajectory_join",
+                    format!("{tpath}.{field}"),
+                    format!(
+                        "unknown join continuity {kind:?} (expected corner, g1, g1_smooth, or c1)"
+                    ),
+                );
+            }
+        }
         match &traj.curve {
             TrajectoryCurve::QuadraticBezier { controls } => {
                 for key in controls.keys() {
@@ -422,16 +438,14 @@ fn validate_contour_origin(
                 let incoming_handle = match seg {
                     Segment::Cubic { c2, .. } => Some(*c2),
                     Segment::Move { .. } => match contour.segments.last() {
-                        Some(Segment::Close { controls }) if controls.len() == 2 => {
-                            Some(controls[1])
-                        }
+                        Some(Segment::CloseCubic { c2, .. }) => Some(*c2),
                         _ => None,
                     },
                     _ => None,
                 };
                 let outgoing_handle = match contour.segments.get(idx + 1) {
                     Some(Segment::Cubic { c1, .. }) => Some(*c1),
-                    Some(Segment::Close { controls }) if controls.len() == 2 => Some(controls[0]),
+                    Some(Segment::CloseCubic { c1, .. }) => Some(*c1),
                     _ => None,
                 };
                 for handle in [incoming_handle, outgoing_handle].into_iter().flatten() {
@@ -496,7 +510,23 @@ fn check_traj_target(
         }
         return;
     }
-    if let Some(comp) = target.strip_prefix("component:") {
+    if let Some(metric) = target.strip_prefix("metric:") {
+        if !matches!(metric, "width" | "v_advance") {
+            report.error(
+                "unknown_trajectory_metric",
+                tpath,
+                format!(
+                    "trajectory targets unknown metric {metric:?} (expected width or v_advance)"
+                ),
+            );
+        }
+        return;
+    }
+    if let Some(comp_spec) = target.strip_prefix("component:") {
+        let comp = comp_spec
+            .strip_suffix(".rotate")
+            .or_else(|| comp_spec.strip_suffix(".scale"))
+            .unwrap_or(comp_spec);
         if !glyph.origin.components.iter().any(|c| c.id == comp) {
             report.error(
                 "unknown_trajectory_component",

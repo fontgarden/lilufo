@@ -80,7 +80,7 @@ impl NodeAttrs {
 /// - `["Q", "mid", [cx, cy], ..., [x, y], ...]`
 /// - `["C", "right", [452, -12], [536, 104], [536, 264], {"smooth": "g2", "tangent": "v"}]`
 /// - `["H", "arch", [288, 540]]`
-/// - `["Z"]` or `["Z", [cx, cy], ...]` or `["Z", [c1x, c1y], [c2x, c2y]]`
+/// - `["Z"]` (line close), `["ZC", [c1x, c1y], [c2x, c2y]]` (cubic close), or `["ZQ", [cx, cy], ...]` (quadratic close)
 /// - `["Q_RING", "ring0", [[cx0, cy0], [cx1, cy1], ...]]`
 #[derive(Clone, Debug, PartialEq)]
 pub enum Segment {
@@ -112,8 +112,12 @@ pub enum Segment {
         to: [f64; 2],
         attrs: Option<NodeAttrs>,
     },
-    /// Parameterized close back to `Move` without repeating `[x0, y0]`.
-    Close { controls: Vec<[f64; 2]> },
+    /// Straight-line close back to `Move` without repeating `[x0, y0]`.
+    Close,
+    /// Cubic Bézier close back to `Move` (`"ZC"`) without repeating `[x0, y0]`.
+    CloseCubic { c1: [f64; 2], c2: [f64; 2] },
+    /// Quadratic Bézier / TrueType implied-midpoint close back to `Move` (`"ZQ"`).
+    CloseQuad { controls: Vec<[f64; 2]> },
     /// Pure off-curve TrueType quadratic loop (zero explicit on-curve points).
     QuadRing { id: String, controls: Vec<[f64; 2]> },
 }
@@ -128,8 +132,9 @@ impl Segment {
             | Self::Cubic { id, .. }
             | Self::Hyper { id, .. }
             | Self::QuadRing { id, .. } => Some(id.as_str()),
-            Self::Close { controls } if !controls.is_empty() => Some("Z"),
-            Self::Close { .. } => None,
+            Self::CloseCubic { .. } => Some("Z"),
+            Self::CloseQuad { controls } if !controls.is_empty() => Some("Z"),
+            Self::Close | Self::CloseQuad { .. } => None,
         }
     }
 
@@ -139,8 +144,9 @@ impl Segment {
             Self::Move { .. } | Self::Line { .. } | Self::Hyper { .. } => 1,
             Self::Quad { controls, .. } => controls.len() + 1,
             Self::Cubic { .. } => 3,
-            Self::Close { controls } => controls.len(),
-            Self::QuadRing { controls, .. } => controls.len(),
+            Self::Close => 0,
+            Self::CloseCubic { .. } => 2,
+            Self::CloseQuad { controls } | Self::QuadRing { controls, .. } => controls.len(),
         }
     }
 
@@ -154,7 +160,9 @@ impl Segment {
                 out
             }
             Self::Cubic { c1, c2, to, .. } => vec![*c1, *c2, *to],
-            Self::Close { controls } | Self::QuadRing { controls, .. } => controls.clone(),
+            Self::Close => vec![],
+            Self::CloseCubic { c1, c2 } => vec![*c1, *c2],
+            Self::CloseQuad { controls } | Self::QuadRing { controls, .. } => controls.clone(),
         }
     }
 
@@ -166,7 +174,10 @@ impl Segment {
             | Self::Quad { id, to, .. }
             | Self::Cubic { id, to, .. }
             | Self::Hyper { id, to, .. } => Some((id.as_str(), *to)),
-            Self::Close { .. } | Self::QuadRing { .. } => None,
+            Self::Close
+            | Self::CloseCubic { .. }
+            | Self::CloseQuad { .. }
+            | Self::QuadRing { .. } => None,
         }
     }
 
@@ -178,7 +189,10 @@ impl Segment {
             | Self::Quad { attrs, .. }
             | Self::Cubic { attrs, .. }
             | Self::Hyper { attrs, .. } => attrs.as_ref(),
-            Self::Close { .. } | Self::QuadRing { .. } => None,
+            Self::Close
+            | Self::CloseCubic { .. }
+            | Self::CloseQuad { .. }
+            | Self::QuadRing { .. } => None,
         }
     }
 }
@@ -189,10 +203,77 @@ impl JsonSchema for Segment {
     }
 
     fn json_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        schemars::json_schema!({
+        let pt = json!({
             "type": "array",
-            "minItems": 1,
-            "description": "Causal zero-duplication contour segment tuple: M, L, Q, C, H, Z, or Q_RING."
+            "prefixItems": [{"type": "number"}, {"type": "number"}],
+            "items": false,
+            "minItems": 2,
+            "maxItems": 2
+        });
+        let attrs = json!({
+            "type": "object",
+            "properties": {
+                "smooth": {"enum": ["corner", "g1", "g2"]},
+                "tangent": {"oneOf": [{"enum": ["h", "v"]}, {"type": "number"}]}
+            },
+            "additionalProperties": false
+        });
+        let node_id = json!({"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"});
+        schemars::json_schema!({
+            "description": "Causal zero-duplication contour segment tuple: M, L, Q, C, H, Z, ZC, ZQ, or Q_RING.",
+            "oneOf": [
+                {
+                    "type": "array",
+                    "prefixItems": [{"enum": ["M", "L", "H"]}, node_id, pt, attrs],
+                    "minItems": 3,
+                    "maxItems": 4,
+                    "items": false
+                },
+                {
+                    "type": "array",
+                    "prefixItems": [{"const": "C"}, node_id, pt, pt, pt, attrs],
+                    "minItems": 5,
+                    "maxItems": 6,
+                    "items": false
+                },
+                {
+                    "type": "array",
+                    "prefixItems": [{"const": "Q"}, node_id, pt],
+                    "minItems": 4,
+                    "items": {"oneOf": [pt, attrs]}
+                },
+                {
+                    "type": "array",
+                    "prefixItems": [{"const": "Z"}],
+                    "minItems": 1,
+                    "maxItems": 1,
+                    "items": false
+                },
+                {
+                    "type": "array",
+                    "prefixItems": [{"const": "ZC"}, pt, pt],
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "items": false
+                },
+                {
+                    "type": "array",
+                    "prefixItems": [{"const": "ZQ"}, pt],
+                    "minItems": 2,
+                    "items": pt
+                },
+                {
+                    "type": "array",
+                    "prefixItems": [
+                        {"const": "Q_RING"},
+                        node_id,
+                        {"type": "array", "minItems": 2, "items": pt}
+                    ],
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "items": false
+                }
+            ]
         })
     }
 }
@@ -257,8 +338,16 @@ impl Serialize for Segment {
                     items.push(serde_json::to_value(a).map_err(serde::ser::Error::custom)?);
                 }
             }
-            Self::Close { controls } => {
+            Self::Close => {
                 items.push(json!("Z"));
+            }
+            Self::CloseCubic { c1, c2 } => {
+                items.push(json!("ZC"));
+                items.push(json!(c1));
+                items.push(json!(c2));
+            }
+            Self::CloseQuad { controls } => {
+                items.push(json!("ZQ"));
                 for c in controls {
                     items.push(json!(c));
                 }
@@ -373,11 +462,42 @@ impl<'de> Deserialize<'de> for Segment {
                 })
             }
             "Z" => {
-                let mut controls = Vec::with_capacity(items.len().saturating_sub(1));
+                if items.len() == 1 {
+                    Ok(Self::Close)
+                } else if items.len() == 3 {
+                    // Legacy v0.1-draft shorthand `["Z", c1, c2]` -> cubic close.
+                    Ok(Self::CloseCubic {
+                        c1: parse_pt(&items[1])?,
+                        c2: parse_pt(&items[2])?,
+                    })
+                } else {
+                    let mut controls = Vec::with_capacity(items.len() - 1);
+                    for v in &items[1..] {
+                        controls.push(parse_pt(v)?);
+                    }
+                    Ok(Self::CloseQuad { controls })
+                }
+            }
+            "ZC" => {
+                if items.len() != 3 {
+                    return Err(de::Error::custom("ZC segment expects [\"ZC\", c1, c2]"));
+                }
+                Ok(Self::CloseCubic {
+                    c1: parse_pt(&items[1])?,
+                    c2: parse_pt(&items[2])?,
+                })
+            }
+            "ZQ" => {
+                if items.len() < 2 {
+                    return Err(de::Error::custom(
+                        "ZQ segment requires at least 1 off-curve control",
+                    ));
+                }
+                let mut controls = Vec::with_capacity(items.len() - 1);
                 for v in &items[1..] {
                     controls.push(parse_pt(v)?);
                 }
-                Ok(Self::Close { controls })
+                Ok(Self::CloseQuad { controls })
             }
             "Q_RING" => {
                 if items.len() != 3 {
@@ -455,10 +575,18 @@ pub struct VarcComponent {
     pub affine: Option<[f64; 6]>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub location: CoordMap,
+    /// Optional TrueType `glyf` composite flags preserved for 0-drift dormant font rebuilds
+    /// (`"use_my_metrics"`, `"round_xy_to_grid"`, `"overlap_compound"`, `"unscaled_component_offset"`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub glyf_flags: Vec<String>,
 }
 
 impl VarcComponent {
-    /// Convert this component's placement into a 2x3 affine matrix `[xx, xy, yx, yy, dx, dy]`.
+    /// Convert this component's placement into a PostScript/UFO 2x3 affine matrix `[xx, xy, yx, yy, dx, dy]`
+    /// where `x' = xx*x + yx*y + dx` and `y' = xy*x + yy*y + dy`.
+    ///
+    /// Follows the normative OpenType `VARC` / `fontTools.misc.transform.DecomposedTransform` order:
+    /// `T(tx + cx, ty + cy) * R(rotate_deg) * S(sx, sy) * K(skew_x_deg, skew_y_deg) * T(-cx, -cy)`.
     pub fn to_affine(&self) -> [f64; 6] {
         if let Some(m) = self.affine {
             return m;
@@ -469,19 +597,20 @@ impl VarcComponent {
         let sy = self.scale[1];
         let tan_kx = self.skew[0].to_radians().tan();
         let tan_ky = self.skew[1].to_radians().tan();
-        // Scale -> Skew -> Rotate -> Translate around `center`.
+        // A = S(sx, sy) * K(kx, ky) = [[sx, sx * tan_kx], [sy * tan_ky, sy]]
         let a00 = sx;
-        let a01 = sy * tan_kx;
-        let a10 = sx * tan_ky;
+        let a01 = sx * tan_kx;
+        let a10 = sy * tan_ky;
         let a11 = sy;
+        // L = R(theta) * A = [[xx, yx], [xy, yy]]
         let xx = cos_r * a00 - sin_r * a10;
-        let xy = cos_r * a01 - sin_r * a11;
-        let yx = sin_r * a00 + cos_r * a10;
+        let yx = cos_r * a01 - sin_r * a11;
+        let xy = sin_r * a00 + cos_r * a10;
         let yy = sin_r * a01 + cos_r * a11;
         let cx = self.center[0];
         let cy = self.center[1];
-        let dx = self.translate[0] + cx - (xx * cx + xy * cy);
-        let dy = self.translate[1] + cy - (yx * cx + yy * cy);
+        let dx = self.translate[0] + cx - (xx * cx + yx * cy);
+        let dy = self.translate[1] + cy - (xy * cx + yy * cy);
         [xx, xy, yx, yy, dx, dy]
     }
 }
@@ -649,12 +778,19 @@ pub struct Proposal {
 pub struct Glyph {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unicodes: Vec<String>,
+    /// Optional Unicode Variation Sequences (`cmap` Format 14): `[["U+2600", "U+FE0F"], ...]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variation_sequences: Vec<[String; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub production_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
+    /// Explicit OpenType `GDEF` class (`"base"`, `"ligature"`, `"mark"`, `"component"`),
+    /// corresponding to UFO 3 `public.openTypeCategories`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opentype_category: Option<String>,
     #[serde(default = "default_true")]
     pub export: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -13,14 +13,16 @@ use crate::evaluate::{
     EvaluatedGlyph, collect_target_positions, evaluate_glyph, evaluate_kerning,
     missing_orthogonal_brackets, normalize_location,
 };
+use crate::model::axes::tent_scalar;
 use crate::model::hoi::{
     HandlePolicy, TrajectoryCurve, TrajectoryFrame, TrajectoryTiming, chord_to_world,
     circular_arc_bound_samples, circular_arc_sweep, circular_arc_to_cubic, curvature_bound_samples,
     nonlinear_deviations, quad_to_cubic_controls,
 };
 use crate::model::{
-    AxesDocument, Axis, AxisKind, Contour, CoordMap, Document, Glyph, HoiCompileMode, KerningTable,
-    SampleInterpolation, Segment, SmoothKind, StyleInfo, VarcComponent,
+    AxesDocument, Axis, AxisKind, Contour, ContourRole, CoordMap, Document, Glyph, HoiCompileMode,
+    KerningDirection, KerningTable, SampleInterpolation, Segment, SmoothKind, StyleInfo,
+    VarcComponent, Winding,
 };
 
 /// One hidden-axis polynomial HOI span lowered into OpenType `avar` v2 + 3-master `gvar`.
@@ -30,6 +32,11 @@ struct Avar2HoiSpan {
     axis_tag: String,
     a0: f64,
     a1: f64,
+    /// True when the span sits on the negative side of `axis.default` (`a1 <= default`),
+    /// so hidden axes ramp `0` at `a1` -> `100` at `a0` and `(dc1, dc2)` swap symmetrically.
+    reversed: bool,
+    /// Whether any trajectory on this span varies across orthogonal axes (`support`, `chord`, or `circular_arc`).
+    needs_orthogonal_slices: bool,
     timing: TrajectoryTiming,
     /// Three hidden companion axis tags `[H1, H2, H3]` (`0..=100`, `hidden=1`).
     hidden_tags: [String; 3],
@@ -41,7 +48,11 @@ struct Avar2HoiSpan {
 #[derive(Clone, Debug)]
 struct PolyMasterOverride {
     span_key: (String, i64, i64),
-    /// `1` -> `Default + 3*dc1`, `2` -> `Default + 3*dc2 - 3*dc1`, `3` -> `Default` (so `d3 = 3*dc1 - 3*dc2`).
+    /// Orthogonal slice user coordinates (with `span.axis_tag` pinned to `default`).
+    orth_loc: CoordMap,
+    /// Matches `Avar2HoiSpan::reversed`.
+    reversed: bool,
+    /// `1` -> `Base + 3*dc1`, `2` -> `Base + 3*dc2 - 3*dc1`, `3` -> `Base` (gives `d3 = 3*dc1 - 3*dc2`).
     stage: u8,
 }
 
@@ -123,7 +134,7 @@ fn export_designspace_inner(
 
     fs::create_dir_all(out_dir).map_err(|e| format!("creating {}: {e}", out_dir.display()))?;
 
-    let axes = doc.axes.as_ref();
+    let axes = style_info.axes.as_ref().or(doc.axes.as_ref());
     let default_loc = axes.map(AxesDocument::default_location).unwrap_or_default();
 
     // 1. Collect all required master locations:
@@ -203,7 +214,17 @@ fn export_designspace_inner(
                     (a0 * 1000.0).round() as i64,
                     (a1 * 1000.0).round() as i64,
                 );
+                let ax_default = axes
+                    .and_then(|a| a.axis(&traj.axis))
+                    .map_or(a0, |a| a.default);
+                let (lo, hi) = if a0 <= a1 { (a0, a1) } else { (a1, a0) };
+                let crosses_default = lo < ax_default - 1e-4 && hi > ax_default + 1e-4;
+                let reversed = hi <= ax_default + 1e-4;
+                let needs_orth = !traj.support.is_empty()
+                    || traj.frame == TrajectoryFrame::Chord
+                    || matches!(traj.curve, TrajectoryCurve::CircularArc { .. });
                 let can_use_avar2_poly = effective_mode == HoiCompileMode::Avar2Polynomial
+                    && !crosses_default
                     && match &traj.curve {
                         TrajectoryCurve::QuadraticBezier { .. }
                         | TrajectoryCurve::CubicBezier { .. } => true,
@@ -222,6 +243,8 @@ fn export_designspace_inner(
                             axis_tag: traj.axis.clone(),
                             a0,
                             a1,
+                            reversed,
+                            needs_orthogonal_slices: needs_orth,
                             timing: traj.timing.clone(),
                             hidden_tags: [
                                 format!("H{code}A1"),
@@ -234,6 +257,10 @@ fn export_designspace_inner(
                                 format!("HOI {idx} Axis 3"),
                             ],
                         });
+                    } else if needs_orth
+                        && let Some(existing) = avar2_spans.iter_mut().find(|s| s.span_key == key)
+                    {
+                        existing.needs_orthogonal_slices = true;
                     }
                     continue;
                 }
@@ -308,36 +335,64 @@ fn export_designspace_inner(
             }
         }
     }
-    // Emit exactly 3 polynomial hidden-axis masters per avar2 HOI span:
-    //   stage 1: (H1=100, H2=0, H3=0)     -> Default + 3*dc1
-    //   stage 2: (H1=100, H2=100, H3=0)   -> Default + 3*dc2 - 3*dc1
-    //   stage 3: (H1=100, H2=100, H3=100) -> Default (gives delta3 = 3*dc1 - 3*dc2)
+    // Snapshot orthogonal full-master slices (used by both avar2_polynomial cross-axis regions
+    // and sampled_gvar intermediate peaks).
+    let mut full_slices_snapshot = full_sample_locs.clone();
+    for (u_loc, _, _, _) in missing_orthogonal_brackets(axes, &default_loc, &full_sample_locs) {
+        full_slices_snapshot.push(u_loc);
+    }
+
+    // Emit 3 polynomial hidden-axis masters per avar2 HOI span on the default slice, plus
+    // cross-axis interaction masters on any non-default orthogonal pole when chord/support varies:
+    //   stage 1: (H1=100, H2=0, H3=0)     -> Base(orth) + 3*dc1
+    //   stage 2: (H1=100, H2=100, H3=0)   -> Base(orth) + 3*dc2 - 3*dc1
+    //   stage 3: (H1=100, H2=100, H3=100) -> Base(orth) (gives delta3 = 3*dc1 - 3*dc2)
     for span in &avar2_spans {
-        let mut base = fill_defaults(Some(&export_axes), &default_loc);
-        for (stage, active_count) in [(1u8, 1usize), (2u8, 2usize), (3u8, 3usize)] {
-            for (k, tag) in span.hidden_tags.iter().enumerate() {
-                base.insert(tag.clone(), if k < active_count { 100.0 } else { 0.0 });
+        let mut poly_slices: Vec<CoordMap> = vec![default_loc.clone()];
+        let mut poly_seen: BTreeSet<Vec<(String, i64)>> = BTreeSet::new();
+        poly_seen.insert(coord_key(&default_loc));
+        if span.needs_orthogonal_slices {
+            let ax_def = axes
+                .and_then(|a| a.axis(&span.axis_tag))
+                .map_or(span.a0, |a| a.default);
+            for loc in &full_slices_snapshot {
+                let mut orth = fill_defaults(axes, loc);
+                orth.insert(span.axis_tag.clone(), ax_def);
+                if poly_seen.insert(coord_key(&orth)) {
+                    poly_slices.push(orth);
+                }
             }
-            let key = coord_key(&base);
-            if seen_keys.insert(key) {
-                master_locs.push((
-                    format!("HOI_{}_poly{stage}", span.axis_tag),
-                    base.clone(),
-                    Some(PolyMasterOverride {
-                        span_key: span.span_key.clone(),
-                        stage,
-                    }),
-                ));
-                hoi_peak_count += 1;
+        }
+        for (slice_idx, orth_loc) in poly_slices.into_iter().enumerate() {
+            let mut base = fill_defaults(Some(&export_axes), &orth_loc);
+            let slice_tag = if slice_idx == 0 {
+                String::new()
+            } else {
+                format!("_s{slice_idx}")
+            };
+            for (stage, active_count) in [(1u8, 1usize), (2u8, 2usize), (3u8, 3usize)] {
+                for (k, tag) in span.hidden_tags.iter().enumerate() {
+                    base.insert(tag.clone(), if k < active_count { 100.0 } else { 0.0 });
+                }
+                let key = coord_key(&base);
+                if seen_keys.insert(key) {
+                    master_locs.push((
+                        format!("HOI_{}{slice_tag}_poly{stage}", span.axis_tag),
+                        base.clone(),
+                        Some(PolyMasterOverride {
+                            span_key: span.span_key.clone(),
+                            orth_loc: orth_loc.clone(),
+                            reversed: span.reversed,
+                            stage,
+                        }),
+                    ));
+                    hoi_peak_count += 1;
+                }
             }
         }
     }
 
     // Emit intermediate HOI masters along each sampled_gvar trajectory span at every orthogonal full-master slice.
-    let mut full_slices_snapshot = full_sample_locs.clone();
-    for (u_loc, _, _, _) in missing_orthogonal_brackets(axes, &default_loc, &full_sample_locs) {
-        full_slices_snapshot.push(u_loc);
-    }
     for ((axis_tag, _, _), (a0, a1, seg_count)) in span_segments {
         let mut orth_slices: Vec<CoordMap> = Vec::new();
         let mut orth_seen: BTreeSet<Vec<(String, i64)>> = BTreeSet::new();
@@ -436,6 +491,7 @@ fn export_designspace_inner(
         let ufo_dir = out_dir.join(&ufo_filename);
         write_master_ufo(
             doc,
+            axes,
             style_info,
             &style_label,
             user_loc,
@@ -446,9 +502,23 @@ fn export_designspace_inner(
             &ps_names,
             &skip_export,
             &merged_kerning,
+            kerning_map,
             &ufo_dir,
         )?;
         ds_sources.push((style_label, ufo_filename, user_loc.clone()));
+    }
+
+    // 3b. Materialize bundled `features/includes/*` relative to `out_dir` (the parent directory
+    //     of every exported `.ufo`, per UFO 3 `features.fea` include resolution rules).
+    if let Some(features) = &doc.features {
+        for (rel, content) in &features.includes {
+            let clean = crate::io::sanitize_rel_subpath(rel)?;
+            let dst = out_dir.join(clean);
+            if let Some(parent) = dst.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+            }
+            fs::write(&dst, content).map_err(|e| format!("{}: {e}", dst.display()))?;
+        }
     }
 
     // 4. Write DesignSpace 5 (or 5.1 when avar2 mappings are present) XML.
@@ -563,6 +633,7 @@ fn estimate_trajectory_segments(
 #[allow(clippy::too_many_arguments)]
 fn write_master_ufo(
     doc: &Document,
+    active_axes: Option<&AxesDocument>,
     style_info: &StyleInfo,
     style_label: &str,
     user_loc: &CoordMap,
@@ -573,6 +644,7 @@ fn write_master_ufo(
     ps_names: &BTreeMap<String, String>,
     skip_export: &[String],
     kerning: &KerningTable,
+    all_kerning: &BTreeMap<String, KerningTable>,
     ufo_dir: &Path,
 ) -> Result<(), String> {
     let glyphs_dir = ufo_dir.join("glyphs");
@@ -596,14 +668,14 @@ fn write_master_ufo(
     // fontinfo.plist (including MVAR metric_samples overrides matching `user_loc`)
     fs::write(
         ufo_dir.join("fontinfo.plist"),
-        render_fontinfo_plist(doc, style_info, style_label, user_loc),
+        render_fontinfo_plist(doc, active_axes, style_info, style_label, user_loc),
     )
     .map_err(|e| e.to_string())?;
 
-    // lib.plist
+    // lib.plist (including public.unicodeVariationSequences when glyphs declare UVS)
     fs::write(
         ufo_dir.join("lib.plist"),
-        render_lib_plist(doc, glyph_order, ps_names, skip_export),
+        render_lib_plist(doc, glyph_order, glyphs, ps_names, skip_export),
     )
     .map_err(|e| e.to_string())?;
 
@@ -611,26 +683,40 @@ fn write_master_ufo(
     fs::write(ufo_dir.join("groups.plist"), render_groups_plist(kerning))
         .map_err(|e| e.to_string())?;
 
-    // kerning.plist
-    let eval_kern = evaluate_kerning(doc.axes.as_ref(), kerning, user_loc)?;
+    // kerning.plist (LTR horizontal pairs; RTL & TTB tables materialize cleanly in features.fea)
+    let eval_kern = evaluate_kerning(active_axes, kerning, user_loc)?;
     fs::write(
         ufo_dir.join("kerning.plist"),
         render_kerning_plist(&eval_kern),
     )
     .map_err(|e| e.to_string())?;
 
-    // features.fea + any materialized `features/generated/*.fea` files included by `main.fea`
+    // features.fea + any materialized `features/generated/*.fea` + RTL/TTB directional kerning lookups
+    let dir_kern_fea = render_directional_kerning_fea(active_axes, all_kerning, user_loc)?;
     if let Some(features) = &doc.features {
         if let Some(fea) = &features.main_fea {
-            fs::write(ufo_dir.join("features.fea"), fea).map_err(|e| e.to_string())?;
+            let mut combined = fea.clone();
+            if !dir_kern_fea.is_empty() {
+                combined.push('\n');
+                combined.push_str(&dir_kern_fea);
+            }
+            fs::write(ufo_dir.join("features.fea"), combined).map_err(|e| e.to_string())?;
+        } else if !dir_kern_fea.is_empty() {
+            fs::write(ufo_dir.join("features.fea"), &dir_kern_fea).map_err(|e| e.to_string())?;
         }
         if !features.generated.is_empty() {
             let gen_dir = ufo_dir.join("generated");
-            fs::create_dir_all(&gen_dir).map_err(|e| e.to_string())?;
             for (name, content) in &features.generated {
-                fs::write(gen_dir.join(name), content).map_err(|e| e.to_string())?;
+                let clean = crate::io::sanitize_rel_subpath(name)?;
+                let dst = gen_dir.join(clean);
+                if let Some(parent) = dst.parent() {
+                    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                fs::write(&dst, content).map_err(|e| e.to_string())?;
             }
         }
+    } else if !dir_kern_fea.is_empty() {
+        fs::write(ufo_dir.join("features.fea"), &dir_kern_fea).map_err(|e| e.to_string())?;
     }
 
     // glyphs/*.glif + glyphs/contents.plist
@@ -639,6 +725,7 @@ fn write_master_ufo(
 
     // Create a lightweight single-style wrapper for evaluating export_glyphs (including variants).
     let mut eval_doc = doc.clone();
+    eval_doc.axes = active_axes.cloned();
     eval_doc.styles.clear();
     eval_doc.style = Some(style_info.clone());
     eval_doc.glyphs = glyphs.clone();
@@ -667,26 +754,35 @@ fn write_master_ufo(
     Ok(())
 }
 
-/// Evaluate one of the 3 polynomial hidden-axis masters (`stage 1, 2, or 3`) for `avar2_polynomial`:
-///   stage 1 (`H1=1`):           `Default + 3*dc1`
-///   stage 2 (`H1=1, H2=1`):     `Default + 3*dc2 - 3*dc1`
-///   stage 3 (`H1=1, H2=1, H3=1`): `Default` (gives OpenType `gvar` delta3 = `3*dc1 - 3*dc2`).
+/// Evaluate one of the 3 polynomial hidden-axis masters (`stage 1, 2, or 3`) for `avar2_polynomial`
+/// at an orthogonal slice `poly.orth_loc`:
+///   stage 1 (`H1=1`):             `Base(orth) + 3*dc1`
+///   stage 2 (`H1=1, H2=1`):       `Base(orth) + 3*dc2 - 3*dc1`
+///   stage 3 (`H1=1, H2=1, H3=1`): `Base(orth)` (gives OpenType `gvar` delta3 = `3*dc1 - 3*dc2`).
 fn evaluate_polynomial_master(
     eval_doc: &Document,
     gname: &str,
     glyph: &Glyph,
-    default_loc: &CoordMap,
+    _default_loc: &CoordMap,
     poly: &PolyMasterOverride,
 ) -> Result<EvaluatedGlyph, String> {
-    let mut base = evaluate_glyph(eval_doc, None, gname, default_loc)?;
+    let mut base = evaluate_glyph(eval_doc, None, gname, &poly.orth_loc)?;
     if poly.stage == 3 || glyph.trajectories.is_empty() {
         return Ok(base);
     }
     let axes = eval_doc.axes.as_ref();
-    let coeff = |dc1: [f64; 2], dc2: [f64; 2]| -> [f64; 2] {
+    let coeff = |dc1_in: [f64; 2], dc2_in: [f64; 2], s_perp: f64| -> [f64; 2] {
+        let (dc1, dc2) = if poly.reversed {
+            (dc2_in, dc1_in)
+        } else {
+            (dc1_in, dc2_in)
+        };
         match poly.stage {
-            1 => [3.0 * dc1[0], 3.0 * dc1[1]],
-            2 => [3.0 * dc2[0] - 3.0 * dc1[0], 3.0 * dc2[1] - 3.0 * dc1[1]],
+            1 => [3.0 * dc1[0] * s_perp, 3.0 * dc1[1] * s_perp],
+            2 => [
+                (3.0 * dc2[0] - 3.0 * dc1[0]) * s_perp,
+                (3.0 * dc2[1] - 3.0 * dc1[1]) * s_perp,
+            ],
             _ => [0.0, 0.0],
         }
     };
@@ -708,9 +804,19 @@ fn evaluate_polynomial_master(
             continue;
         }
 
-        let mut loc0 = default_loc.clone();
+        // Evaluate orthogonal support attenuation S_perp at `poly.orth_loc`.
+        let mut s_perp = 1.0;
+        for (orth_axis, &[min, peak, max]) in &traj.support {
+            let val = poly.orth_loc.get(orth_axis).copied().unwrap_or(peak);
+            s_perp *= tent_scalar(min, peak, max, val);
+        }
+        if s_perp.abs() < 1e-9 {
+            continue;
+        }
+
+        let mut loc0 = poly.orth_loc.clone();
         loc0.insert(traj.axis.clone(), a0);
-        let mut loc1 = default_loc.clone();
+        let mut loc1 = poly.orth_loc.clone();
         loc1.insert(traj.axis.clone(), a1);
         let e0 = evaluate_glyph(eval_doc, None, gname, &loc0)?;
         let e1 = evaluate_glyph(eval_doc, None, gname, &loc1)?;
@@ -732,7 +838,7 @@ fn evaluate_polynomial_master(
                     };
                     let (c1, c2) = quad_to_cubic_controls(p0, qw, p1);
                     let (dc1, dc2) = nonlinear_deviations(p0, c1, c2, p1);
-                    let delta = coeff(dc1, dc2);
+                    let delta = coeff(dc1, dc2, s_perp);
                     apply_poly_delta(&glyph.origin.contours, &mut base, target, delta, carry);
                 }
             }
@@ -751,7 +857,7 @@ fn evaluate_polynomial_master(
                         ),
                     };
                     let (dc1, dc2) = nonlinear_deviations(p0, c1, c2, p1);
-                    let delta = coeff(dc1, dc2);
+                    let delta = coeff(dc1, dc2, s_perp);
                     apply_poly_delta(&glyph.origin.contours, &mut base, target, delta, carry);
                 }
             }
@@ -788,7 +894,7 @@ fn evaluate_polynomial_master(
                                 if sweep.abs() <= std::f64::consts::FRAC_PI_2 + 1e-4 {
                                     let (c1, c2, _) = circular_arc_to_cubic(p0, p1, *center, cw);
                                     let (dc1, dc2) = nonlinear_deviations(p0, c1, c2, p1);
-                                    let delta = coeff(dc1, dc2);
+                                    let delta = coeff(dc1, dc2, s_perp);
                                     cur[0] += delta[0];
                                     cur[1] += delta[1];
                                 }
@@ -810,10 +916,46 @@ fn apply_poly_delta(
     delta: [f64; 2],
     carry_handles: bool,
 ) {
+    if target == "metric:width" {
+        eval.width += delta[0];
+        return;
+    }
+    if target == "metric:v_advance" {
+        if let Some(va) = eval.v_advance.as_mut() {
+            *va += delta[0];
+        }
+        return;
+    }
     if let Some(aname) = target.strip_prefix("anchor:") {
         if let Some(pos) = eval.anchors.get_mut(aname) {
             pos[0] += delta[0];
             pos[1] += delta[1];
+        }
+        return;
+    }
+    if let Some(comp_spec) = target.strip_prefix("component:") {
+        if let Some(cid) = comp_spec.strip_suffix(".rotate") {
+            if let Some(comp) = eval.components.iter_mut().find(|c| c.id == cid) {
+                comp.rotate += delta[0];
+                comp.affine = None;
+            }
+            return;
+        }
+        if let Some(cid) = comp_spec.strip_suffix(".scale") {
+            if let Some(comp) = eval.components.iter_mut().find(|c| c.id == cid) {
+                comp.scale[0] += delta[0];
+                comp.scale[1] += delta[1];
+                comp.affine = None;
+            }
+            return;
+        }
+        if let Some(comp) = eval.components.iter_mut().find(|c| c.id == comp_spec) {
+            comp.translate[0] += delta[0];
+            comp.translate[1] += delta[1];
+            if let Some(m) = comp.affine.as_mut() {
+                m[4] += delta[0];
+                m[5] += delta[1];
+            }
         }
         return;
     }
@@ -850,8 +992,7 @@ fn apply_poly_delta(
             }
         }
         Segment::Move { .. } => {
-            if let Some(Segment::Close { controls }) = contour.segments.last()
-                && controls.len() == 2
+            if matches!(contour.segments.last(), Some(Segment::CloseCubic { .. }))
                 && let Some(pts) = rows.get_mut("Z")
                 && pts.len() == 2
             {
@@ -872,7 +1013,7 @@ fn apply_poly_delta(
                         pts[0][1] += delta[1];
                     }
                 }
-                Segment::Close { controls } if controls.len() == 2 => {
+                Segment::CloseCubic { .. } => {
                     if let Some(pts) = rows.get_mut("Z")
                         && pts.len() == 2
                     {
@@ -940,7 +1081,7 @@ fn render_designspace(
         }
         if has_mappings {
             out.push_str("    <mappings>\n");
-            // 1. Authored multi-axis avar2 rules.
+            // 1. Authored multi-axis avar2 rules (in design-space coordinates for DesignSpace 5.1).
             for rule in &axes.avar2 {
                 out.push_str("      <mapping>\n        <input>\n");
                 for (tag, &[_, peak, _]) in &rule.when {
@@ -948,7 +1089,7 @@ fn render_designspace(
                         out.push_str(&format!(
                             "          <dimension name=\"{}\" xvalue=\"{}\"/>\n",
                             xml_esc(&ax.name),
-                            fmt_num(peak)
+                            fmt_num(ax.user_to_design(peak))
                         ));
                     }
                 }
@@ -960,13 +1101,15 @@ fn render_designspace(
                         out.push_str(&format!(
                             "          <dimension name=\"{}\" xvalue=\"{}\"/>\n",
                             xml_esc(&ax.name),
-                            fmt_num(target)
+                            fmt_num(ax.user_to_design(target))
                         ));
                     }
                 }
                 out.push_str("        </output>\n      </mapping>\n");
             }
             // 2. Polynomial HOI companion-axis avar2 mappings: user axis -> (H1=s, H2=s, H3=s).
+            //    When `span.reversed` (negative side of `default`, e.g. Thin 100..Regular 400),
+            //    H ramps `0` at `a1` (toward default) to `100` at `a0` (toward min), keeping default = 0.
             for span in avar2_spans {
                 let Some(src_ax) = axes.axis(&span.axis_tag) else {
                     continue;
@@ -974,23 +1117,43 @@ fn render_designspace(
                 let is_linear_timing = matches!(&span.timing, TrajectoryTiming::Linear)
                     || matches!(&span.timing, TrajectoryTiming::Preset(p) if p == "linear");
                 let mut stops: Vec<(f64, f64)> = Vec::new();
-                if (span.a0 - src_ax.default).abs() > 1e-4 {
-                    stops.push((span.a0, 0.0));
-                }
-                if !is_linear_timing {
-                    for k in 1..8 {
-                        let t = k as f64 / 8.0;
-                        let u = span.a0 + t * (span.a1 - span.a0);
-                        stops.push((u, span.timing.progress(t) * 100.0));
+                if span.reversed {
+                    if (span.a1 - src_ax.default).abs() > 1e-4 {
+                        stops.push((span.a1, 0.0));
+                    }
+                    if !is_linear_timing {
+                        for k in (1..8).rev() {
+                            let t = k as f64 / 8.0;
+                            let u = span.a0 + t * (span.a1 - span.a0);
+                            stops.push((u, (1.0 - span.timing.progress(t)) * 100.0));
+                        }
+                    }
+                    stops.push((span.a0, 100.0));
+                    if (span.a0 - src_ax.min).abs() > 1e-4 {
+                        stops.push((src_ax.min, 100.0));
+                    }
+                } else {
+                    if (span.a0 - src_ax.default).abs() > 1e-4 {
+                        stops.push((span.a0, 0.0));
+                    }
+                    if !is_linear_timing {
+                        for k in 1..8 {
+                            let t = k as f64 / 8.0;
+                            let u = span.a0 + t * (span.a1 - span.a0);
+                            stops.push((u, span.timing.progress(t) * 100.0));
+                        }
+                    }
+                    stops.push((span.a1, 100.0));
+                    if (span.a1 - src_ax.max).abs() > 1e-4 {
+                        stops.push((src_ax.max, 100.0));
                     }
                 }
-                stops.push((span.a1, 100.0));
                 for (u_val, h_val) in stops {
                     out.push_str("      <mapping>\n        <input>\n");
                     out.push_str(&format!(
                         "          <dimension name=\"{}\" xvalue=\"{}\"/>\n",
                         xml_esc(&src_ax.name),
-                        fmt_num(u_val)
+                        fmt_num(src_ax.user_to_design(u_val))
                     ));
                     out.push_str("        </input>\n        <output>\n");
                     for hname in &span.hidden_names {
@@ -1122,14 +1285,15 @@ fn render_designspace(
 
 fn render_fontinfo_plist(
     doc: &Document,
+    active_axes: Option<&AxesDocument>,
     style: &StyleInfo,
     style_label: &str,
     user_loc: &CoordMap,
 ) -> String {
     let vm = &style.vertical_metrics;
     let matched_sample = style.metric_samples.iter().find(|ms| {
-        ms.at.resolve(doc.axes.as_ref()).is_ok_and(|loc| {
-            let filled = fill_defaults(doc.axes.as_ref(), &loc);
+        ms.at.resolve(active_axes).is_ok_and(|loc| {
+            let filled = fill_defaults(active_axes, &loc);
             coord_key(&filled) == coord_key(user_loc)
         })
     });
@@ -1276,6 +1440,52 @@ fn render_fontinfo_plist(
     );
     push_plist_int(&mut out, "openTypeOS2WinAscent", i64::from(vm.win_ascent));
     push_plist_int(&mut out, "openTypeOS2WinDescent", i64::from(vm.win_descent));
+    if let Some(hint) = &style.hinting {
+        if !hint.gasp.is_empty() {
+            out.push_str("    <key>openTypeGaspRangeRecords</key>\n    <array>\n");
+            for rec in &hint.gasp {
+                out.push_str("      <dict>\n");
+                out.push_str(&format!(
+                    "        <key>rangeMaxPPEM</key>\n        <integer>{}</integer>\n",
+                    rec.max_ppem
+                ));
+                out.push_str("        <key>rangeGaspBehavior</key>\n        <array>\n");
+                for &b in &rec.behavior {
+                    out.push_str(&format!("          <integer>{b}</integer>\n"));
+                }
+                out.push_str("        </array>\n      </dict>\n");
+            }
+            out.push_str("    </array>\n");
+        }
+        let push_i16_array = |out: &mut String, key: &str, vals: &[i16]| {
+            if !vals.is_empty() {
+                out.push_str(&format!("    <key>{key}</key>\n    <array>\n"));
+                for &v in vals {
+                    out.push_str(&format!("      <integer>{v}</integer>\n"));
+                }
+                out.push_str("    </array>\n");
+            }
+        };
+        push_i16_array(&mut out, "postscriptBlueValues", &hint.blue_values);
+        push_i16_array(&mut out, "postscriptOtherBlues", &hint.other_blues);
+        push_i16_array(&mut out, "postscriptFamilyBlues", &hint.family_blues);
+        push_i16_array(
+            &mut out,
+            "postscriptFamilyOtherBlues",
+            &hint.family_other_blues,
+        );
+        if let Some(bs) = hint.blue_scale {
+            push_plist_num(&mut out, "postscriptBlueScale", bs);
+        }
+        if let Some(sh) = hint.blue_shift {
+            push_plist_int(&mut out, "postscriptBlueShift", i64::from(sh));
+        }
+        if let Some(fz) = hint.blue_fuzz {
+            push_plist_int(&mut out, "postscriptBlueFuzz", i64::from(fz));
+        }
+        push_i16_array(&mut out, "postscriptStemSnapH", &hint.stem_snap_h);
+        push_i16_array(&mut out, "postscriptStemSnapV", &hint.stem_snap_v);
+    }
     if style.is_fixed_pitch {
         out.push_str("    <key>postscriptIsFixedPitch</key>\n    <true/>\n");
     }
@@ -1299,6 +1509,7 @@ fn render_fontinfo_plist(
 fn render_lib_plist(
     doc: &Document,
     glyph_order: &[String],
+    glyphs: &BTreeMap<String, Glyph>,
     ps_names: &BTreeMap<String, String>,
     skip_export: &[String],
 ) -> String {
@@ -1309,6 +1520,26 @@ fn render_lib_plist(
         out.push_str(&format!("      <string>{}</string>\n", xml_esc(g)));
     }
     out.push_str("    </array>\n");
+
+    let ot_cats: BTreeMap<&str, &str> = glyphs
+        .iter()
+        .filter_map(|(name, g)| {
+            g.opentype_category
+                .as_deref()
+                .map(|cat| (name.as_str(), cat))
+        })
+        .collect();
+    if !ot_cats.is_empty() {
+        out.push_str("    <key>public.openTypeCategories</key>\n    <dict>\n");
+        for (name, cat) in ot_cats {
+            out.push_str(&format!(
+                "      <key>{}</key>\n      <string>{}</string>\n",
+                xml_esc(name),
+                xml_esc(cat)
+            ));
+        }
+        out.push_str("    </dict>\n");
+    }
 
     if !doc.font.meta_languages.is_empty() {
         out.push_str("    <key>public.openTypeMeta</key>\n    <dict>\n");
@@ -1343,6 +1574,47 @@ fn render_lib_plist(
             out.push_str(&format!("      <string>{}</string>\n", xml_esc(g)));
         }
         out.push_str("    </array>\n");
+    }
+
+    // Emit OpenType `cmap` Format 14 Unicode Variation Sequences when declared on glyphs.
+    let mut uvs_map: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    for (gname, glyph) in glyphs {
+        for [base, sel] in &glyph.variation_sequences {
+            let sel_hex = sel
+                .trim()
+                .strip_prefix("U+")
+                .or_else(|| sel.trim().strip_prefix("u+"))
+                .unwrap_or(sel.trim())
+                .to_ascii_uppercase();
+            let base_hex = base
+                .trim()
+                .strip_prefix("U+")
+                .or_else(|| base.trim().strip_prefix("u+"))
+                .unwrap_or(base.trim())
+                .to_ascii_uppercase();
+            uvs_map
+                .entry(sel_hex)
+                .or_default()
+                .insert(base_hex, gname.clone());
+        }
+    }
+    if !uvs_map.is_empty() {
+        out.push_str("    <key>public.unicodeVariationSequences</key>\n    <dict>\n");
+        for (sel_hex, bases) in uvs_map {
+            out.push_str(&format!(
+                "      <key>{}</key>\n      <dict>\n",
+                xml_esc(&sel_hex)
+            ));
+            for (base_hex, gname) in bases {
+                out.push_str(&format!(
+                    "        <key>{}</key>\n        <string>{}</string>\n",
+                    xml_esc(&base_hex),
+                    xml_esc(&gname)
+                ));
+            }
+            out.push_str("      </dict>\n");
+        }
+        out.push_str("    </dict>\n");
     }
 
     out.push_str("  </dict>\n</plist>\n");
@@ -1463,6 +1735,10 @@ fn render_glif(gname: &str, glyph: &Glyph, eval: &EvaluatedGlyph) -> String {
             render_glif_component(&mut out, comp);
         }
         for contour in &glyph.origin.contours {
+            // Open contours are non-exporting helper/skeleton geometry per spec §7.2.
+            if contour.role == ContourRole::Open || contour.winding == Winding::Open {
+                continue;
+            }
             if let Some(rows) = eval.contour_rows.get(&contour.id) {
                 render_glif_contour(&mut out, contour, rows);
             }
@@ -1506,14 +1782,10 @@ fn render_glif_contour(
     if contour.segments.is_empty() {
         return;
     }
-    let has_quad = contour
-        .segments
-        .iter()
-        .any(|s| matches!(s, Segment::Quad { .. } | Segment::QuadRing { .. }));
     let close_type = match contour.segments.last() {
-        Some(Segment::Close { controls }) if controls.is_empty() => "line",
-        Some(Segment::Close { controls }) if controls.len() == 2 && !has_quad => "curve",
-        Some(Segment::Close { .. }) => "qcurve",
+        Some(Segment::Close) => "line",
+        Some(Segment::CloseCubic { .. }) => "curve",
+        Some(Segment::CloseQuad { .. }) => "qcurve",
         _ => "move",
     };
 
@@ -1587,10 +1859,9 @@ fn render_glif_contour(
                     xml_esc(&pt_id),
                 ));
             }
-            Segment::Close { controls } => {
-                if !controls.is_empty()
-                    && let Some(pts) = rows.get("Z")
-                {
+            Segment::Close => {}
+            Segment::CloseCubic { .. } | Segment::CloseQuad { .. } => {
+                if let Some(pts) = rows.get("Z") {
                     for c in pts {
                         out.push_str(&format!(
                             "      <point x=\"{}\" y=\"{}\"/>\n",
@@ -1647,6 +1918,9 @@ fn resolve_glyph_order(doc: &Document, glyphs: &BTreeMap<String, Glyph>) -> Vec<
 fn merge_ltr_kerning(tables: &BTreeMap<String, KerningTable>) -> KerningTable {
     let mut out = KerningTable::default();
     for table in tables.values() {
+        if table.direction != KerningDirection::Ltr {
+            continue;
+        }
         for (k, v) in &table.groups_first {
             out.groups_first.insert(k.clone(), v.clone());
         }
@@ -1656,6 +1930,76 @@ fn merge_ltr_kerning(tables: &BTreeMap<String, KerningTable>) -> KerningTable {
         out.pairs.extend(table.pairs.iter().cloned());
     }
     out
+}
+
+/// Render RTL (`kern` with `lookupflag RightToLeft`) and TTB (`vkrn`) kerning tables into `.fea`.
+fn render_directional_kerning_fea(
+    axes: Option<&AxesDocument>,
+    tables: &BTreeMap<String, KerningTable>,
+    user_loc: &CoordMap,
+) -> Result<String, String> {
+    let mut out = String::new();
+    for (idx, table) in tables.values().enumerate() {
+        if table.direction == KerningDirection::Ltr {
+            continue;
+        }
+        let evaluated = evaluate_kerning(axes, table, user_loc)?;
+        if evaluated.is_empty() {
+            continue;
+        }
+        let prefix = match table.direction {
+            KerningDirection::Rtl => format!("lilufo_rtl_{idx}"),
+            KerningDirection::Ttb => format!("lilufo_ttb_{idx}"),
+            KerningDirection::Ltr => continue,
+        };
+        for (g, members) in &table.groups_first {
+            out.push_str(&format!("@{prefix}_1_{g} = [{}];\n", members.join(" ")));
+        }
+        for (g, members) in &table.groups_second {
+            out.push_str(&format!("@{prefix}_2_{g} = [{}];\n", members.join(" ")));
+        }
+        let resolve = |s: &str, side: u8| -> String {
+            if let Some(g) = s.strip_prefix('@') {
+                format!("@{prefix}_{side}_{g}")
+            } else {
+                s.to_owned()
+            }
+        };
+        match table.direction {
+            KerningDirection::Rtl => {
+                out.push_str(&format!(
+                    "feature kern {{\n  lookup {prefix} {{\n    lookupflag RightToLeft IgnoreMarks;\n"
+                ));
+                for ((a, b), val) in evaluated {
+                    let v = val.round() as i32;
+                    if v != 0 {
+                        out.push_str(&format!(
+                            "    pos {} {} <{v} 0 {v} 0>;\n",
+                            resolve(&a, 1),
+                            resolve(&b, 2)
+                        ));
+                    }
+                }
+                out.push_str(&format!("  }} {prefix};\n}} kern;\n"));
+            }
+            KerningDirection::Ttb => {
+                out.push_str(&format!("feature vkrn {{\n  lookup {prefix} {{\n"));
+                for ((a, b), val) in evaluated {
+                    let v = val.round() as i32;
+                    if v != 0 {
+                        out.push_str(&format!(
+                            "    pos {} {} <0 0 0 {v}>;\n",
+                            resolve(&a, 1),
+                            resolve(&b, 2)
+                        ));
+                    }
+                }
+                out.push_str(&format!("  }} {prefix};\n}} vkrn;\n"));
+            }
+            KerningDirection::Ltr => {}
+        }
+    }
+    Ok(out)
 }
 
 fn unique_glif_filename(glyph_name: &str, used: &mut BTreeSet<String>) -> String {

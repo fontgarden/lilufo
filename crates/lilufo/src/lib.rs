@@ -134,8 +134,9 @@ mod tests {
                             tangent: Some(TangentConstraint::Axis(TangentAxis::Vertical)),
                         }),
                     },
-                    Segment::Close {
-                        controls: vec![[40.0, 104.0], [124.0, -12.0]],
+                    Segment::CloseCubic {
+                        c1: [40.0, 104.0],
+                        c2: [124.0, -12.0],
                     },
                 ],
             }],
@@ -161,9 +162,11 @@ mod tests {
 
         let glyph = Glyph {
             unicodes: vec!["U+006F".into()],
+            variation_sequences: vec![],
             production_name: None,
             script: Some("latn".into()),
             category: Some("letter".into()),
+            opentype_category: None,
             export: true,
             sort_key: None,
             status: GlyphStatus::Approved,
@@ -316,6 +319,7 @@ mod tests {
                 name: "Upright".into(),
                 italic_angle: 0.0,
                 axis_pins: BTreeMap::new(),
+                axes: None,
                 vertical_metrics: VerticalMetrics {
                     locked: true,
                     use_typo_metrics: true,
@@ -343,6 +347,7 @@ mod tests {
                 os2_panose: None,
                 is_fixed_pitch: false,
                 metric_samples: vec![],
+                hinting: None,
                 extensions: BTreeMap::new(),
             }),
             kerning: BTreeMap::new(),
@@ -674,5 +679,548 @@ mod tests {
             right_out[1] < 410.0,
             "expected outer.right.out to curve downward from 424, got {right_out:?}"
         );
+    }
+
+    #[test]
+    fn unambiguous_zc_zq_varc_matrix_and_open_contour_export() {
+        // 1. VARC DecomposedTransform golden vector matching fontTools.misc.transform.DecomposedTransform:
+        //    translate=(10, 20), scale=(2.0, 1.5), skewX=15 deg -> [2.0, 0.0, 0.535898, 1.5, 10.0, 20.0].
+        let comp = model::VarcComponent {
+            id: "c0".into(),
+            base: "base".into(),
+            translate: [10.0, 20.0],
+            rotate: 0.0,
+            scale: [2.0, 1.5],
+            skew: [15.0, 0.0],
+            center: [0.0, 0.0],
+            affine: None,
+            location: BTreeMap::new(),
+            glyf_flags: vec![],
+        };
+        let m = comp.to_affine();
+        assert!((m[0] - 2.0).abs() < 1e-6);
+        assert!(m[1].abs() < 1e-6);
+        assert!((m[2] - (2.0 * 15.0_f64.to_radians().tan())).abs() < 1e-6);
+        assert!((m[3] - 1.5).abs() < 1e-6);
+        assert!((m[4] - 10.0).abs() < 1e-6);
+        assert!((m[5] - 20.0).abs() < 1e-6);
+
+        // 90 deg CCW rotation around center (100, 0): point (200, 0) -> (100, 100).
+        let rot = model::VarcComponent {
+            id: "r0".into(),
+            base: "base".into(),
+            translate: [0.0, 0.0],
+            rotate: 90.0,
+            scale: [1.0, 1.0],
+            skew: [0.0, 0.0],
+            center: [100.0, 0.0],
+            affine: None,
+            location: BTreeMap::new(),
+            glyf_flags: vec![],
+        };
+        let rm = rot.to_affine();
+        let px = rm[0] * 200.0 + rm[2] * 0.0 + rm[4];
+        let py = rm[1] * 200.0 + rm[3] * 0.0 + rm[5];
+        assert!((px - 100.0).abs() < 1e-6 && (py - 100.0).abs() < 1e-6);
+
+        // 2. Unambiguous 2-control quadratic close (`ZQ`) vs 2-control cubic close (`ZC`)
+        //    and non-exporting `open` helper contours.
+        let mut doc = sample_doc();
+        let g = doc.glyphs.get_mut("o").unwrap();
+        g.samples.clear();
+        g.trajectories.clear();
+        g.origin.contours = vec![
+            Contour {
+                id: "quad_close".into(),
+                role: ContourRole::Outer,
+                parent: None,
+                winding: Winding::Ccw,
+                segments: vec![
+                    Segment::Move {
+                        id: "n0".into(),
+                        to: [0.0, 0.0],
+                        attrs: None,
+                    },
+                    Segment::Line {
+                        id: "n1".into(),
+                        to: [400.0, 0.0],
+                        attrs: None,
+                    },
+                    Segment::CloseQuad {
+                        controls: vec![[400.0, 400.0], [0.0, 400.0]],
+                    },
+                ],
+            },
+            Contour {
+                id: "helper_open".into(),
+                role: ContourRole::Open,
+                parent: None,
+                winding: Winding::Open,
+                segments: vec![
+                    Segment::Move {
+                        id: "s0".into(),
+                        to: [50.0, 50.0],
+                        attrs: None,
+                    },
+                    Segment::Line {
+                        id: "s1".into(),
+                        to: [350.0, 350.0],
+                        attrs: None,
+                    },
+                ],
+            },
+        ];
+        // Verify canonical JSON emits "ZQ" (not ambiguous "Z") and roundtrips cleanly.
+        let json_txt = to_canonical_json(&doc).expect("canonical json");
+        assert!(json_txt.contains("\"ZQ\""));
+        let reparsed: Document = serde_json::from_str(&json_txt).expect("reparse ZQ");
+        assert_eq!(doc, reparsed);
+
+        // Verify evaluated BezPath emits quadratic segments (not cubic!) for 2-control ZQ.
+        let eval = evaluate_glyph(&doc, None, "o", &BTreeMap::new()).expect("eval ZQ");
+        let svg_d = eval.to_svg_d();
+        assert!(
+            svg_d.contains('Q') && !svg_d.contains('C'),
+            "expected ZQ to evaluate as quadratic, got {svg_d}"
+        );
+
+        // Verify UFO export writes type="qcurve" for 2-control ZQ and omits the open helper contour.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let report = export_designspace(&doc, None, tmp.path()).expect("export ds");
+        let glif = std::fs::read_to_string(
+            tmp.path()
+                .join(&report.sources[0].filename)
+                .join("glyphs/o.glif"),
+        )
+        .expect("read o.glif");
+        assert!(
+            glif.contains("type=\"qcurve\""),
+            "expected qcurve close in glif:\n{glif}"
+        );
+        assert!(
+            !glif.contains("helper_open"),
+            "open helper contour must not export to UFO:\n{glif}"
+        );
+    }
+
+    #[test]
+    fn avar2_polynomial_multi_axis_support_and_below_default_span() {
+        let mut doc = sample_doc();
+        // Expand wght to 100..900 (default 400) and add a full Display opsz=72 master.
+        {
+            let axes = doc.axes.as_mut().unwrap();
+            axes.axes[0].min = 100.0;
+            axes.axes[0].max = 900.0;
+            axes.bookmarks.insert(
+                "thin".into(),
+                Bookmark {
+                    at: BTreeMap::from([("wght".into(), 100.0), ("opsz".into(), 14.0)]),
+                    coverage: BookmarkCoverage::Full,
+                },
+            );
+            axes.bookmarks.insert(
+                "display".into(),
+                Bookmark {
+                    at: BTreeMap::from([("wght".into(), 400.0), ("opsz".into(), 72.0)]),
+                    coverage: BookmarkCoverage::Full,
+                },
+            );
+        }
+        let g = doc.glyphs.get_mut("o").unwrap();
+        let mut thin_s = g.samples[0].clone();
+        thin_s.id = "thin".into();
+        thin_s.at = LocationSpec::Bookmark("@thin".into());
+        let mut disp_s = g.samples[0].clone();
+        disp_s.id = "display".into();
+        disp_s.at = LocationSpec::Bookmark("@display".into());
+        g.samples.push(thin_s);
+        g.samples.push(disp_s);
+
+        // 1. Positive span with orthogonal support disabling HOI at opsz=72!
+        g.trajectories[0].support = BTreeMap::from([("opsz".into(), [8.0, 14.0, 40.0])]);
+        // 2. Negative-side span (@thin 100 -> @regular 400, where default=400).
+        g.trajectories.push(Trajectory {
+            id: "thin_curve".into(),
+            axis: "wght".into(),
+            span: [
+                LocationSpec::Bookmark("@thin".into()),
+                LocationSpec::Bookmark("@regular".into()),
+            ],
+            support: BTreeMap::new(),
+            targets: vec![],
+            frame: TrajectoryFrame::Chord,
+            handle_policy: HandlePolicy::FollowNode,
+            curve: TrajectoryCurve::CubicBezier {
+                controls: BTreeMap::from([("outer.right".into(), [[0.33, 20.0], [0.67, 10.0]])]),
+            },
+            timing: TrajectoryTiming::Linear,
+            join_lower: None,
+            join_upper: None,
+            suspended: None,
+        });
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let report = export_designspace_with_mode(
+            &doc,
+            None,
+            tmp.path(),
+            model::HoiCompileMode::Avar2Polynomial,
+        )
+        .expect("export avar2 multi-axis");
+
+        // 2 spans * 3 hidden axes = 6 hidden avar2 axes!
+        assert_eq!(report.avar2_axis_count, 6);
+        let ds_xml = std::fs::read_to_string(&report.designspace_path).expect("read ds");
+        // Verify negative-side span maps wght=100 -> H=100 (keeping default wght=400 at H=0!).
+        assert!(
+            ds_xml.contains("xvalue=\"100\""),
+            "expected negative-side mapping at wght=100:\n{ds_xml}"
+        );
+        // Verify cross-axis polynomial slice masters were emitted for opsz=72 (`_s1_poly1`).
+        assert!(
+            report.sources.iter().any(|s| s
+                .location
+                .get("opsz")
+                .is_some_and(|&v| (v - 72.0).abs() < 1e-3)
+                && s.location
+                    .get("H0A1")
+                    .is_some_and(|&v| (v - 100.0).abs() < 1e-3)),
+            "expected cross-axis (opsz=72, H0A1=100) master in sources: {:?}",
+            report.sources
+        );
+        // Verify on the opsz=72 cross-axis poly1 master, outer.right stays at Display base y=264
+        // (zero HOI deviation because support [8, 14, 40] evaluates to S_perp=0 at opsz=72!).
+        let disp_poly1 = report
+            .sources
+            .iter()
+            .find(|s| {
+                s.location
+                    .get("opsz")
+                    .is_some_and(|&v| (v - 72.0).abs() < 1e-3)
+                    && s.location
+                        .get("H0A1")
+                        .is_some_and(|&v| (v - 100.0).abs() < 1e-3)
+                    && s.location.get("H0A2").is_some_and(|&v| v.abs() < 1e-3)
+            })
+            .expect("find disp poly1");
+        let disp_glif =
+            std::fs::read_to_string(tmp.path().join(&disp_poly1.filename).join("glyphs/o.glif"))
+                .expect("read disp poly1 glif");
+        assert!(
+            disp_glif
+                .contains("y=\"264\" type=\"curve\" smooth=\"yes\" identifier=\"outer.right\""),
+            "expected S_perp=0 to preserve Display y=264 on opsz=72 poly1:\n{disp_glif}"
+        );
+    }
+
+    #[test]
+    fn proportional_chord_handles_metric_hoi_and_c1_joins() {
+        let mut doc = sample_doc();
+        {
+            let axes = doc.axes.as_mut().unwrap();
+            axes.axes[0].min = 100.0;
+            axes.bookmarks.insert(
+                "thin".into(),
+                Bookmark {
+                    at: BTreeMap::from([("wght".into(), 100.0), ("opsz".into(), 14.0)]),
+                    coverage: BookmarkCoverage::Full,
+                },
+            );
+        }
+        let g = doc.glyphs.get_mut("o").unwrap();
+        let mut thin = g.samples[0].clone();
+        thin.id = "thin".into();
+        thin.at = LocationSpec::Bookmark("@thin".into());
+        thin.width = Some(540.0);
+        // Move thin outer.right left to 500 so Thin(500) -> Regular(536) -> Bold(576) forms a 2-span chain.
+        if let Some(pts) = thin
+            .contours
+            .get_mut("outer")
+            .and_then(|r| r.get_mut("right"))
+        {
+            pts[2] = [500.0, 264.0];
+        }
+        g.samples.push(thin);
+
+        // 1. ProportionalChord + metric:width HOI + mutual C1 join across @regular (wght=400).
+        g.trajectories = vec![
+            Trajectory {
+                id: "thin_to_reg".into(),
+                axis: "wght".into(),
+                span: [
+                    LocationSpec::Bookmark("@thin".into()),
+                    LocationSpec::Bookmark("@regular".into()),
+                ],
+                support: BTreeMap::new(),
+                targets: vec![],
+                frame: TrajectoryFrame::Chord,
+                handle_policy: HandlePolicy::ProportionalChord,
+                curve: TrajectoryCurve::CubicBezier {
+                    controls: BTreeMap::from([("outer.right".into(), [[0.33, 0.0], [0.67, 0.0]])]),
+                },
+                timing: TrajectoryTiming::Linear,
+                join_lower: None,
+                join_upper: Some("c1".into()),
+                suspended: None,
+            },
+            Trajectory {
+                id: "reg_to_bold".into(),
+                axis: "wght".into(),
+                span: [
+                    LocationSpec::Bookmark("@regular".into()),
+                    LocationSpec::Bookmark("@bold".into()),
+                ],
+                support: BTreeMap::new(),
+                targets: vec![],
+                frame: TrajectoryFrame::Chord,
+                handle_policy: HandlePolicy::ProportionalChord,
+                curve: TrajectoryCurve::CubicBezier {
+                    controls: BTreeMap::from([
+                        ("outer.right".into(), [[0.33, 40.0], [0.67, 40.0]]),
+                        ("metric:width".into(), [[0.15, 0.0], [0.45, 0.0]]),
+                    ]),
+                },
+                timing: TrajectoryTiming::Linear,
+                join_lower: Some("c1".into()),
+                join_upper: None,
+                suspended: None,
+            },
+        ];
+
+        let report = validate(&doc);
+        assert!(
+            report.ok,
+            "expected valid Step 3 doc: {:?}",
+            report.diagnostics
+        );
+
+        // Verify C1 velocity continuity across wght=400 via central finite difference on outer.right.y!
+        let eps = 0.5;
+        let below = evaluate_glyph(
+            &doc,
+            None,
+            "o",
+            &BTreeMap::from([("wght".into(), 400.0 - eps), ("opsz".into(), 14.0)]),
+        )
+        .expect("eval below");
+        let at_knot = evaluate_glyph(
+            &doc,
+            None,
+            "o",
+            &BTreeMap::from([("wght".into(), 400.0), ("opsz".into(), 14.0)]),
+        )
+        .expect("eval knot");
+        let above = evaluate_glyph(
+            &doc,
+            None,
+            "o",
+            &BTreeMap::from([("wght".into(), 400.0 + eps), ("opsz".into(), 14.0)]),
+        )
+        .expect("eval above");
+        let dy_left =
+            (at_knot.contours[0].nodes["right"][1] - below.contours[0].nodes["right"][1]) / eps;
+        let dy_right =
+            (above.contours[0].nodes["right"][1] - at_knot.contours[0].nodes["right"][1]) / eps;
+        assert!(
+            (dy_left - dy_right).abs() < 0.05,
+            "expected C1 derivative continuity at wght=400, got left={dy_left:.4}, right={dy_right:.4}"
+        );
+
+        // Verify metric:width HOI curves width smoothly below linear midpoint 592 at wght=550.
+        let mid = evaluate_glyph(
+            &doc,
+            None,
+            "o",
+            &BTreeMap::from([("wght".into(), 550.0), ("opsz".into(), 14.0)]),
+        )
+        .expect("eval mid");
+        assert!(
+            mid.width < 590.0,
+            "expected metric:width HOI ease-in below linear 592, got {}",
+            mid.width
+        );
+        // Verify ProportionalChord preserves vertical tangent lock (`x == outer.right.x`) on outer.right's handles!
+        let right_x = mid.contours[0].nodes["right"][0];
+        let right_in_x = mid.contour_rows["outer"]["right"][1][0];
+        assert!(
+            (right_in_x - right_x).abs() < 1e-6,
+            "expected ProportionalChord to honor vertical tangent lock: node_x={right_x}, handle_x={right_in_x}"
+        );
+    }
+
+    #[test]
+    fn google_fonts_catalog_sharding_hinting_uvs_and_directional_kerning() {
+        let mut doc = sample_doc();
+        let base_g = doc.glyphs["o"].clone();
+
+        // 1. Deterministic unencoded shaping glyph sharding.
+        let mut arab_init = base_g.clone();
+        arab_init.unicodes.clear();
+        arab_init.script = Some("arab".into());
+        assert_eq!(
+            shard_for_glyph(
+                "beh-ar.init",
+                &arab_init,
+                model::ShardingPolicy::ScriptBlock
+            ),
+            "arab-forms"
+        );
+
+        let mut latn_ss01 = base_g.clone();
+        latn_ss01.unicodes.clear();
+        latn_ss01.script = Some("latn".into());
+        assert_eq!(
+            shard_for_glyph("a.ss01", &latn_ss01, model::ShardingPolicy::ScriptBlock),
+            "latn-alts"
+        );
+        assert_eq!(
+            shard_for_glyph("f_f_i", &latn_ss01, model::ShardingPolicy::ScriptBlock),
+            "latn-ligas"
+        );
+
+        let mut deva_half = base_g.clone();
+        deva_half.unicodes.clear();
+        deva_half.script = Some("deva".into());
+        assert_eq!(
+            shard_for_glyph(
+                "ka-deva.half",
+                &deva_half,
+                model::ShardingPolicy::ScriptBlock
+            ),
+            "deva-forms"
+        );
+
+        // 2. Hinting (BlueValues, StemSnap, gasp), UVS (cmap Format 14), and RTL/TTB + coord-key kerning.
+        doc.style.as_mut().unwrap().hinting = Some(model::HintingInfo {
+            blue_values: vec![-12, 0, 528, 540],
+            stem_snap_h: vec![76, 84],
+            stem_snap_v: vec![88, 96],
+            gasp: vec![model::GaspRecord {
+                max_ppem: 65535,
+                behavior: vec![0, 1, 2, 3],
+            }],
+            ..Default::default()
+        });
+        doc.glyphs
+            .get_mut("o")
+            .unwrap()
+            .variation_sequences
+            .push(["U+2600".into(), "U+FE0F".into()]);
+
+        doc.kerning.insert(
+            "rtl".into(),
+            model::KerningTable {
+                direction: model::KerningDirection::Rtl,
+                groups_first: BTreeMap::new(),
+                groups_second: BTreeMap::new(),
+                pairs: vec![model::KerningPair(
+                    "o".into(),
+                    "o".into(),
+                    BTreeMap::from([("wght=400,opsz=14".into(), -36.0)]),
+                )],
+            },
+        );
+        doc.kerning.insert(
+            "ttb".into(),
+            model::KerningTable {
+                direction: model::KerningDirection::Ttb,
+                groups_first: BTreeMap::new(),
+                groups_second: BTreeMap::new(),
+                pairs: vec![model::KerningPair(
+                    "o".into(),
+                    "o".into(),
+                    BTreeMap::from([("@regular".into(), -24.0)]),
+                )],
+            },
+        );
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let report = export_designspace(&doc, None, tmp.path()).expect("export ds");
+        let ufo = tmp.path().join(&report.sources[0].filename);
+        let fontinfo = std::fs::read_to_string(ufo.join("fontinfo.plist")).expect("fontinfo");
+        assert!(fontinfo.contains("postscriptBlueValues"));
+        assert!(fontinfo.contains("postscriptStemSnapH"));
+        assert!(fontinfo.contains("openTypeGaspRangeRecords"));
+
+        let lib_plist = std::fs::read_to_string(ufo.join("lib.plist")).expect("lib.plist");
+        assert!(lib_plist.contains("public.unicodeVariationSequences"));
+        assert!(lib_plist.contains("FE0F") && lib_plist.contains("2600"));
+
+        let kern_plist = std::fs::read_to_string(ufo.join("kerning.plist")).expect("kerning.plist");
+        assert!(
+            !kern_plist.contains("-36") && !kern_plist.contains("-24"),
+            "RTL/TTB kerning must not pollute LTR kerning.plist:\n{kern_plist}"
+        );
+        let fea = std::fs::read_to_string(ufo.join("features.fea")).expect("features.fea");
+        assert!(fea.contains("lookupflag RightToLeft IgnoreMarks;"));
+        assert!(fea.contains("pos o o <-36 0 -36 0>;"));
+        assert!(fea.contains("feature vkrn"));
+        assert!(fea.contains("pos o o <0 0 0 -24>;"));
+    }
+
+    #[test]
+    fn proposals_separate_from_glyph_shards_and_roundtrip_losslessly() {
+        let mut doc = sample_doc();
+        doc.glyphs.get_mut("o").unwrap().proposals.insert(
+            "tighten-sb".into(),
+            model::Proposal {
+                target: "origin".into(),
+                base_sha256: "0123456789abcdef".into(),
+                author: "gemini-agent".into(),
+                rationale: "Optical spacing adjustment".into(),
+                ops: vec![model::EditOp::SetMetrics {
+                    width: Some(570.0),
+                    lsb_delta: 0.0,
+                    rsb_delta: 0.0,
+                }],
+                sample: None,
+                origin: None,
+            },
+        );
+        doc.glyphs.get_mut("o").unwrap().opentype_category = Some("base".into());
+        doc.features = Some(model::FeaturesDocument {
+            main_fea: Some("include(features/ccmp.fea);\n".into()),
+            recipes: vec![],
+            generated: BTreeMap::new(),
+            includes: BTreeMap::from([(
+                "features/ccmp.fea".into(),
+                "feature ccmp { } ccmp;\n".into(),
+            )]),
+        });
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir_path = tmp.path().join("prop.lilufo");
+        save_dir(&doc, &dir_path).expect("save_dir");
+
+        // Production glyph shard MUST stay pure (zero embedded proposals)!
+        let shard_text =
+            std::fs::read_to_string(dir_path.join("glyphs/latn-ascii.json")).expect("shard");
+        assert!(
+            !shard_text.contains("tighten-sb"),
+            "proposals must not pollute glyphs/<shard>.json:\n{shard_text}"
+        );
+        assert!(dir_path.join("proposals/o--tighten-sb.json").is_file());
+        assert!(
+            dir_path
+                .join("features/includes/features/ccmp.fea")
+                .is_file()
+        );
+
+        // Directory -> Document -> JSONL -> Document round-trip preserves proposals + includes!
+        let from_dir = load_dir(&dir_path).expect("load_dir");
+        assert_eq!(from_dir, doc);
+        let jsonl_path = tmp.path().join("prop.lilufo.jsonl");
+        save_jsonl(&from_dir, &jsonl_path).expect("save_jsonl");
+        let from_jsonl = load_jsonl(&jsonl_path).expect("load_jsonl");
+        assert_eq!(from_jsonl, doc);
+
+        // Export verifies `public.openTypeCategories` + materialized `features/ccmp.fea`.
+        let ds_dir = tmp.path().join("ds");
+        let rep = export_designspace(&doc, None, &ds_dir).expect("export_designspace");
+        assert!(ds_dir.join("features/ccmp.fea").is_file());
+        let lib_plist =
+            std::fs::read_to_string(ds_dir.join(&rep.sources[0].filename).join("lib.plist"))
+                .expect("lib.plist");
+        assert!(lib_plist.contains("public.openTypeCategories"));
     }
 }

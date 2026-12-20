@@ -7,9 +7,59 @@ use serde::{Deserialize, Serialize};
 
 use serde_json::Value;
 
-use super::axes::{CoordMap, LocationSpec};
+use super::axes::{AxesDocument, CoordMap, LocationSpec};
 use super::glyph::Glyph;
 use super::kerning::KerningTable;
+
+/// One OpenType `gasp` range record controlling grid-fitting and grayscale rendering by PPEM.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GaspRecord {
+    pub max_ppem: u16,
+    /// Bitmask flags: `0x0001` gridfit, `0x0002` do_gray, `0x0004` symmetric_gridfit, `0x0008` symmetric_smoothing.
+    pub behavior: Vec<u16>,
+}
+
+/// Optional PostScript CFF/Type 1 and TrueType hinting parameters (`style.hinting`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HintingInfo {
+    /// PostScript primary alignment zones (`BlueValues`, paired `[min, max, ...]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blue_values: Vec<i16>,
+    /// PostScript secondary alignment zones (`OtherBlues`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_blues: Vec<i16>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub family_blues: Vec<i16>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub family_other_blues: Vec<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blue_scale: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blue_shift: Option<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blue_fuzz: Option<i16>,
+    /// PostScript horizontal stem widths (`StemSnapH`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stem_snap_h: Vec<i16>,
+    /// PostScript vertical stem widths (`StemSnapV`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stem_snap_v: Vec<i16>,
+    /// OpenType `gasp` range records.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gasp: Vec<GaspRecord>,
+    /// Deterministic `ttfautohint` CLI options (when autohinting TrueType binaries).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ttfautohint_args: Vec<String>,
+    /// Optional archival TrueType `cvt ` table values for dormant hinted fonts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tt_cvt: Vec<i16>,
+    /// Optional archival TrueType `fpgm` bytecode (lowercase hex).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tt_fpgm_hex: Option<String>,
+    /// Optional archival TrueType `prep` bytecode (lowercase hex).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tt_prep_hex: Option<String>,
+}
 
 /// Explicitly materialized vertical metrics (`OS/2` and `hhea`) preventing unintended reflow.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -75,6 +125,10 @@ pub struct StyleInfo {
     /// Fixed axis coordinates for this style (for example `{"ital": 1}`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub axis_pins: CoordMap,
+    /// Optional per-style axis override when styles diverge in axis range or `avar` map
+    /// (for example Upright having `wght + opsz` while Italic only varies `wght`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axes: Option<AxesDocument>,
     pub vertical_metrics: VerticalMetrics,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ascender: Option<i16>,
@@ -107,6 +161,9 @@ pub struct StyleInfo {
     /// Variable style-wide metric samples (`MVAR`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub metric_samples: Vec<StyleMetricSample>,
+    /// Optional PostScript/TrueType hinting and `gasp` configuration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hinting: Option<HintingInfo>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extensions: BTreeMap<String, Value>,
 }

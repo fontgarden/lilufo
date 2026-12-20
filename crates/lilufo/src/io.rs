@@ -11,14 +11,21 @@ use serde_json::Value;
 use crate::canonical::{sha256_short, to_canonical_json};
 use crate::model::{
     AxesDocument, ColorDocument, DesignSystem, Document, FeatureRecipe, FeaturesDocument, FontInfo,
-    Glyph, KerningTable, ProductionBaseline, ProofSpecimen, ProofsDocument, ShapingAssertion,
-    ShardingPolicy, SpecimensDocument, StyleDocument, StyleInfo,
+    Glyph, KerningTable, ProductionBaseline, ProofSpecimen, ProofsDocument, Proposal,
+    ShapingAssertion, ShardingPolicy, SpecimensDocument, StyleDocument, StyleInfo,
 };
 
 #[derive(Serialize, Deserialize)]
 struct GlyphShardFile {
     format_shard: String,
     glyphs: BTreeMap<String, Glyph>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ProposalFile {
+    glyph: String,
+    id: String,
+    proposal: Proposal,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -59,9 +66,18 @@ pub fn shard_for_glyph(name: &str, glyph: &Glyph, policy: ShardingPolicy) -> Str
 
     if let Some(cp) = first_cp {
         return match cp {
+            0x0000..=0x0020 | 0x007F..=0x009F => "base".to_owned(),
             0x0021..=0x007E => "latn-ascii".to_owned(),
-            0x00A0..=0x024F | 0x1E00..=0x1EFF => "latn-ext".to_owned(),
-            0x02B0..=0x036F => "marks".to_owned(),
+            0x00A0..=0x02AF
+            | 0x1D00..=0x1DBF
+            | 0x1E00..=0x1EFF
+            | 0x2C60..=0x2C7F
+            | 0xA720..=0xA7FF
+            | 0xAB30..=0xAB6F
+            | 0xFB00..=0xFB06 => "latn-ext".to_owned(),
+            0x02B0..=0x036F | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F => {
+                "marks".to_owned()
+            }
             0x0370..=0x03FF | 0x1F00..=0x1FFF => "grek".to_owned(),
             0x0400..=0x052F | 0x2DE0..=0x2DFF | 0xA640..=0xA69F => "cyrl".to_owned(),
             0x0590..=0x05FF => "hebr".to_owned(),
@@ -72,18 +88,98 @@ pub fn shard_for_glyph(name: &str, glyph: &Glyph, policy: ShardingPolicy) -> Str
             | 0xFE70..=0xFEFF => "arab".to_owned(),
             0x0900..=0x097F => "deva".to_owned(),
             0x0E00..=0x0E7F => "thai".to_owned(),
-            0x2000..=0x2BFF => "punct-symbols".to_owned(),
+            0x2000..=0x2BFF | 0x2E00..=0x2E7F => "punct-symbols".to_owned(),
             0x3040..=0x309F => "hrkt-hiragana".to_owned(),
             0x30A0..=0x30FF => "hrkt-katakana".to_owned(),
             0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF => {
                 format!("hang-u{:04x}", cp & !0xFF)
             }
             0x3400..=0x4DBF | 0x4E00..=0x9FFF => format!("hani-u{:04x}", cp & !0xFF),
+            0xE000..=0xF8FF => format!("pua-u{:04x}", cp & !0xFF),
+            0x1F000..=0x1FFFF => "symbols-supp".to_owned(),
+            0xF0000..=0x10FFFF => format!("pua-u{:05x}", cp & !0xFF),
             _ => glyph
                 .script
                 .as_deref()
                 .map_or_else(|| "other".to_owned(), sanitize_shard),
         };
+    }
+
+    // Unencoded glyphs (OpenType shaping forms, stylistic alternates, and ligatures):
+    // route deterministically by functional suffix so 1,000+ Arabic/Devanagari/Latin
+    // shaping glyphs don't collapse into one oversized shard (spec §6.2).
+    let script_prefix = glyph
+        .script
+        .as_deref()
+        .map(sanitize_shard)
+        .unwrap_or_else(|| "other".to_owned());
+    let (base_name, suffix) = name.split_once('.').unwrap_or((name, ""));
+    let suffixes: Vec<&str> = suffix.split('.').filter(|s| !s.is_empty()).collect();
+    if suffixes.iter().any(|s| {
+        matches!(
+            *s,
+            "init"
+                | "medi"
+                | "fina"
+                | "isol"
+                | "half"
+                | "cjct"
+                | "vatu"
+                | "rphf"
+                | "blwf"
+                | "pstf"
+                | "pref"
+                | "abvs"
+                | "blws"
+                | "psts"
+                | "pres"
+        )
+    }) {
+        return format!("{script_prefix}-forms");
+    }
+    if base_name.contains('_')
+        || suffixes
+            .iter()
+            .any(|s| matches!(*s, "liga" | "dlig" | "rlig" | "calt" | "clig"))
+    {
+        return format!("{script_prefix}-ligas");
+    }
+    if suffixes.iter().any(|s| {
+        matches!(
+            *s,
+            "sc" | "smcp"
+                | "c2sc"
+                | "tnum"
+                | "onum"
+                | "pnum"
+                | "lnum"
+                | "tf"
+                | "lf"
+                | "osf"
+                | "tosf"
+                | "zero"
+                | "slash"
+                | "numr"
+                | "dnom"
+                | "sups"
+                | "subs"
+                | "case"
+                | "titl"
+                | "salt"
+                | "alt"
+                | "swsh"
+                | "circled"
+                | "squared"
+                | "1"
+                | "2"
+                | "3"
+                | "4"
+        ) || s.starts_with("locl")
+            || (s.len() == 4
+                && (s.starts_with("ss") || s.starts_with("cv"))
+                && s[2..].bytes().all(|b| b.is_ascii_digit()))
+    }) {
+        return format!("{script_prefix}-alts");
     }
 
     match glyph.script.as_deref() {
@@ -369,6 +465,13 @@ fn collect_stream_entries(doc: &Document) -> Result<Vec<StreamRecord>, String> {
                 Value::String(fea.clone()),
             );
         }
+        for (name, fea) in &features.includes {
+            insert(
+                &mut map,
+                format!("features/includes/{name}"),
+                Value::String(fea.clone()),
+            );
+        }
     }
     if let Some(proofs) = &doc.proofs {
         if let Some(base) = &proofs.production_baseline {
@@ -413,10 +516,26 @@ fn collect_stream_entries(doc: &Document) -> Result<Vec<StreamRecord>, String> {
         let mut shards: BTreeMap<String, BTreeMap<String, Glyph>> = BTreeMap::new();
         for (name, glyph) in glyphs {
             let shard = shard_for_glyph(name, glyph, policy);
+            let mut clean_glyph = glyph.clone();
+            if !clean_glyph.proposals.is_empty() {
+                for (pid, prop) in &clean_glyph.proposals {
+                    let fname = proposal_filename(name, pid);
+                    let pf = ProposalFile {
+                        glyph: name.clone(),
+                        id: pid.clone(),
+                        proposal: prop.clone(),
+                    };
+                    map.insert(
+                        format!("{prefix}proposals/{fname}"),
+                        serde_json::to_value(pf).map_err(|e| e.to_string())?,
+                    );
+                }
+                clean_glyph.proposals.clear();
+            }
             shards
                 .entry(shard)
                 .or_default()
-                .insert(name.clone(), glyph.clone());
+                .insert(name.clone(), clean_glyph);
         }
         for (shard, shard_glyphs) in shards {
             let file = GlyphShardFile {
@@ -486,11 +605,16 @@ fn from_stream_entries(entries: &BTreeMap<String, Value>) -> Result<Document, St
             && let Some(s) = v.as_str()
         {
             features.generated.insert(name.to_owned(), s.to_owned());
+        } else if let Some(name) = k.strip_prefix("features/includes/")
+            && let Some(s) = v.as_str()
+        {
+            features.includes.insert(name.to_owned(), s.to_owned());
         }
     }
     let features = (!features.recipes.is_empty()
         || features.main_fea.is_some()
-        || !features.generated.is_empty())
+        || !features.generated.is_empty()
+        || !features.includes.is_empty())
     .then_some(features);
 
     let mut proofs = ProofsDocument::default();
@@ -568,6 +692,8 @@ fn style_from_stream(
     let mut glyphs = BTreeMap::new();
     let kern_prefix = format!("{prefix}kerning/");
     let glyph_prefix = format!("{prefix}glyphs/");
+    let proposal_prefix = format!("{prefix}proposals/");
+    let mut staged_proposals: Vec<ProposalFile> = Vec::new();
     for (k, v) in entries {
         if let Some(rest) = k.strip_prefix(&kern_prefix)
             && let Some(stem) = rest.strip_suffix(".json")
@@ -579,6 +705,14 @@ fn style_from_stream(
             let shard: GlyphShardFile =
                 serde_json::from_value(v.clone()).map_err(|e| e.to_string())?;
             glyphs.extend(shard.glyphs);
+        } else if k.starts_with(&proposal_prefix) && k.ends_with(".json") {
+            let pf: ProposalFile = serde_json::from_value(v.clone()).map_err(|e| e.to_string())?;
+            staged_proposals.push(pf);
+        }
+    }
+    for pf in staged_proposals {
+        if let Some(g) = glyphs.get_mut(&pf.glyph) {
+            g.proposals.insert(pf.id, pf.proposal);
         }
     }
     Ok(StyleDocument {
@@ -611,6 +745,15 @@ fn load_style_dir(dir: &Path) -> Result<StyleDocument, String> {
             glyphs.extend(shard.glyphs);
         }
     }
+    let proposals_dir = dir.join("proposals");
+    if proposals_dir.is_dir() {
+        for entry in sorted_json_files(&proposals_dir)? {
+            let pf: ProposalFile = read_json(&entry)?;
+            if let Some(g) = glyphs.get_mut(&pf.glyph) {
+                g.proposals.insert(pf.id, pf.proposal);
+            }
+        }
+    }
     Ok(StyleDocument {
         style,
         kerning,
@@ -635,12 +778,27 @@ fn save_style_dir(
     let glyphs_dir = dir.join("glyphs");
     fs::create_dir_all(&glyphs_dir).map_err(|e| format!("{}: {e}", glyphs_dir.display()))?;
     let mut shards: BTreeMap<String, BTreeMap<String, Glyph>> = BTreeMap::new();
+    let mut staged_proposals: Vec<(String, ProposalFile)> = Vec::new();
     for (name, glyph) in &style_doc.glyphs {
         let shard = shard_for_glyph(name, glyph, policy);
+        let mut clean_glyph = glyph.clone();
+        if !clean_glyph.proposals.is_empty() {
+            for (pid, prop) in &clean_glyph.proposals {
+                staged_proposals.push((
+                    proposal_filename(name, pid),
+                    ProposalFile {
+                        glyph: name.clone(),
+                        id: pid.clone(),
+                        proposal: prop.clone(),
+                    },
+                ));
+            }
+            clean_glyph.proposals.clear();
+        }
         shards
             .entry(shard)
             .or_default()
-            .insert(name.clone(), glyph.clone());
+            .insert(name.clone(), clean_glyph);
     }
     for (shard, shard_glyphs) in shards {
         let file = GlyphShardFile {
@@ -649,7 +807,27 @@ fn save_style_dir(
         };
         write_canonical_json(&glyphs_dir.join(format!("{shard}.json")), &file)?;
     }
+    if !staged_proposals.is_empty() {
+        let prop_dir = dir.join("proposals");
+        fs::create_dir_all(&prop_dir).map_err(|e| format!("{}: {e}", prop_dir.display()))?;
+        for (fname, pf) in staged_proposals {
+            write_canonical_json(&prop_dir.join(fname), &pf)?;
+        }
+    }
     Ok(())
+}
+
+/// Deterministic, case-insensitive-filesystem-safe proposal filename (`<glyph>--<id>.json`).
+fn proposal_filename(glyph_name: &str, proposal_id: &str) -> String {
+    let g_slug = sanitize_shard(glyph_name);
+    let p_slug = sanitize_shard(proposal_id);
+    if g_slug == glyph_name && p_slug == proposal_id {
+        format!("{g_slug}--{p_slug}.json")
+    } else {
+        let tag =
+            crate::canonical::sha256_bytes_hex(format!("{glyph_name}\0{proposal_id}").as_bytes());
+        format!("{g_slug}--{p_slug}-{}.json", &tag[..8])
+    }
 }
 
 fn load_features(dir: &Path) -> Result<Option<FeaturesDocument>, String> {
@@ -662,24 +840,18 @@ fn load_features(dir: &Path) -> Result<Option<FeaturesDocument>, String> {
     let mut generated = BTreeMap::new();
     let gen_dir = dir.join("generated");
     if gen_dir.is_dir() {
-        let mut entries: Vec<_> = fs::read_dir(&gen_dir)
-            .map_err(|e| e.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?;
-        entries.sort_by_key(|e| e.file_name());
-        for entry in entries {
-            let p = entry.path();
-            if p.is_file() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                let content = fs::read_to_string(&p).map_err(|e| e.to_string())?;
-                generated.insert(name, content);
-            }
-        }
+        read_text_tree(&gen_dir, &gen_dir, &mut generated)?;
+    }
+    let mut includes = BTreeMap::new();
+    let inc_dir = dir.join("includes");
+    if inc_dir.is_dir() {
+        read_text_tree(&inc_dir, &inc_dir, &mut includes)?;
     }
     Ok(Some(FeaturesDocument {
         main_fea,
         recipes,
         generated,
+        includes,
     }))
 }
 
@@ -693,12 +865,72 @@ fn save_features(dir: &Path, features: &FeaturesDocument) -> Result<(), String> 
     }
     if !features.generated.is_empty() {
         let gen_dir = dir.join("generated");
-        fs::create_dir_all(&gen_dir).map_err(|e| e.to_string())?;
-        for (name, fea) in &features.generated {
-            fs::write(gen_dir.join(name), ensure_lf(fea)).map_err(|e| e.to_string())?;
+        write_text_tree(&gen_dir, &features.generated)?;
+    }
+    if !features.includes.is_empty() {
+        let inc_dir = dir.join("includes");
+        write_text_tree(&inc_dir, &features.includes)?;
+    }
+    Ok(())
+}
+
+fn read_text_tree(
+    root: &Path,
+    cur: &Path,
+    out: &mut BTreeMap<String, String>,
+) -> Result<(), String> {
+    let mut entries: Vec<_> = fs::read_dir(cur)
+        .map_err(|e| format!("{}: {e}", cur.display()))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let p = entry.path();
+        if p.is_dir() {
+            read_text_tree(root, &p, out)?;
+        } else if p.is_file() {
+            let rel = p
+                .strip_prefix(root)
+                .map_err(|e| e.to_string())?
+                .to_string_lossy()
+                .replace('\\', "/");
+            let content = fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+            out.insert(rel, content);
         }
     }
     Ok(())
+}
+
+fn write_text_tree(root: &Path, files: &BTreeMap<String, String>) -> Result<(), String> {
+    for (rel, content) in files {
+        let rel_path = sanitize_rel_subpath(rel)?;
+        let dst = root.join(rel_path);
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        fs::write(&dst, ensure_lf(content)).map_err(|e| format!("{}: {e}", dst.display()))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn sanitize_rel_subpath(rel: &str) -> Result<std::path::PathBuf, String> {
+    use std::path::Component;
+    let p = Path::new(rel);
+    if p.is_absolute() || rel.is_empty() {
+        return Err(format!("invalid relative subpath {rel:?}"));
+    }
+    let mut clean = std::path::PathBuf::new();
+    for comp in p.components() {
+        match comp {
+            Component::Normal(seg) => clean.push(seg),
+            Component::CurDir => {}
+            _ => return Err(format!("path traversal forbidden in subpath {rel:?}")),
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        return Err(format!("empty relative subpath {rel:?}"));
+    }
+    Ok(clean)
 }
 
 fn load_proofs(dir: &Path) -> Result<Option<ProofsDocument>, String> {

@@ -41,10 +41,13 @@ pub use hoi::{
 pub use kerning::{KerningDirection, KerningPair, KerningTable};
 pub use ops::{EditBatch, EditOp, HandleSide};
 pub use proofs::{
-    ProductionBaseline, ProofSpecimen, ProofsDocument, ShapedGlyphExpectation, ShapingAssertion,
+    FvarAxisBaseline, Os2FlagsBaseline, ProductionBaseline, ProofSpecimen, ProofsDocument,
+    ShapedGlyphExpectation, ShapingAssertion,
 };
 pub use specimen::{SpecimenLine, SpecimenProvenance, SpecimenSheet, SpecimensDocument};
-pub use style::{StyleDocument, StyleInfo, StyleMetricSample, VerticalMetrics};
+pub use style::{
+    GaspRecord, HintingInfo, StyleDocument, StyleInfo, StyleMetricSample, VerticalMetrics,
+};
 
 /// Complete logical `lilufo` font family document (supporting single-style shorthand and multi-style families).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

@@ -236,9 +236,12 @@ fn is_inline_array(items: &[OrderedJson]) -> bool {
     if items.iter().all(OrderedJson::is_scalar) {
         return true;
     }
-    // Segment tuple: starts with operator string (`M`, `L`, `Q`, `C`, `H`, `Z`, `Q_RING`).
+    // Segment tuple: starts with operator string (`M`, `L`, `Q`, `C`, `H`, `Z`, `ZC`, `ZQ`, `Q_RING`).
     if let Some(op) = items.first().and_then(OrderedJson::as_str)
-        && matches!(op, "M" | "L" | "Q" | "C" | "H" | "Z" | "Q_RING")
+        && matches!(
+            op,
+            "M" | "L" | "Q" | "C" | "H" | "Z" | "ZC" | "ZQ" | "Q_RING"
+        )
     {
         return true;
     }

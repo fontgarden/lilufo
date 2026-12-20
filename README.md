@@ -18,7 +18,7 @@ Existing font source formats were designed before variable fonts matured and bef
    That eliminates `A_.glif` / `A^G.json` filename case-mangling forever, keeps GitHub PRs readable, loads 100x faster, and supports key-level merges so a live GUI editor and a headless CLI agent can edit different glyphs in the same shard without conflict.
    Small pure-AI projects can also start as a single isomorphic `Family.lilufo.json` file and split into shards later.
 2. **Post-"master" variation field + topology-once compatibility by construction:**
-   Instead of requiring $2^d$ full masters, each glyph defines its contour topology, causal prefix segments (`M`, `L`, `Q`, `C`, `H`, `Z`, `Q_RING`), and stable node IDs **once** in `origin`.
+   Instead of requiring $2^d$ full masters, each glyph defines its contour topology, causal prefix segments (`M`, `L`, `Q`, `C`, `H`, `Z`, `ZC`, `ZQ`, `Q_RING`), and stable node IDs **once** in `origin`.
    Compatible `samples` at named bookmarks (`@bold`) or arbitrary coordinates supply **only node-ID coordinate rows or sparse `deltas` with `support` tents**, making topological incompatibility a parse error rather than a late build failure.
 3. **First-class Higher-Order Interpolation (HOI) with dual OpenType lowering:**
    Curved and rotating node/anchor/component trajectories stay clean on the real user axis, addressed by stable node IDs and decomposed via zero-endpoint nonlinear deviations so multi-axis spaces (`wght` x `wdth`) compose cleanly.
@@ -96,13 +96,13 @@ python3 tools/import_designspace.py path/to/Family.designspace -o path/to/Family
 - [`spec/v0.1.md`](spec/v0.1.md): Normative `v0.1` draft specification (package profiles, canonical JSON serialization, 7-stage variation pipeline, HOI math and dual lowering, `VARC`, `design.json`, dormant baseline locks, specimen calibration, conformance levels, and agent edit protocol).
 - [`spec/schemas/`](spec/schemas): Machine-readable JSON Schemas (`lilufo-document.schema.json` and `lilufo-ops.schema.json`) generated directly from the Rust data model.
 - [`conformance/`](conformance): Language-agnostic negative validation fixtures and golden numerical HOI evaluation vectors.
-- [`MIGRATION.md`](MIGRATION.md): Google Fonts adoption path and real-world 629-glyph `Blocksync` & `Blocksync-HOI` (`sampled_gvar` vs. `avar` v2) benchmarks.
+- [`MIGRATION.md`](MIGRATION.md): Google Fonts adoption path and real-world 3,017-glyph `Inter Roman`, 629-glyph `Blocksync` / `Blocksync-HOI`, and 2-axis `04-neogrotesk-a` (`sampled_gvar` vs. `avar` v2) benchmarks.
 - [`spec/examples/minimal.lilufo.json`](spec/examples/minimal.lilufo.json): Self-contained Single-File Quickstart reference example.
 - [`crates/lilufo/`](crates/lilufo): Safe Rust (`#![forbid(unsafe_code)]`) data model, schema-ordered canonical formatter + RFC 8785 JCS hasher, isomorphic I/O, validator, 7-stage HOI variation evaluator, dual `sampled_gvar` / `avar2_polynomial` exporter, Fontations (`skrifa` + `harfrust`) baseline verifier, and `base_sha256`-guarded semantic ops engine.
 - [`crates/lilufo-cli/`](crates/lilufo-cli): `lilufo` command-line tool (`check`, `fmt`, `split`, `pack`, `eval`, `apply`, `export-designspace`, `compile`, `verify`, `capture-baseline`, `schema`).
 - [`examples/`](examples): Validated demonstration fonts for HOI, dormant Google Fonts catalog maintenance, and specimen-to-OpenType revival.
 - [`research/ARCHITECTURE.md`](research/ARCHITECTURE.md): Deep architectural research, format audits, Google Fonts migration gates, Gemini/Antigravity mechanics, and pre-implementation findings.
-- [`DECISIONS.md`](DECISIONS.md): Architectural decision log (D1–D10).
+- [`DECISIONS.md`](DECISIONS.md): Architectural decision log (D1–D11).
 
 ## License
 

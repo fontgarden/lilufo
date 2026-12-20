@@ -33,6 +33,24 @@ pub struct ShapingAssertion {
     pub expected: Vec<ShapedGlyphExpectation>,
 }
 
+/// Locked `OS/2` flags contract for dormant-catalog surgical rebuilds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Os2FlagsBaseline {
+    pub weight_class: u16,
+    pub width_class: u16,
+    pub fs_type: u16,
+    pub fs_selection: u16,
+}
+
+/// Locked `fvar` axis range contract for variable production binaries.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FvarAxisBaseline {
+    pub tag: String,
+    pub min: f64,
+    pub default: f64,
+    pub max: f64,
+}
+
 /// Frozen production contract captured from a live served `.ttf` binary (`production-baseline.json`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ProductionBaseline {
@@ -46,6 +64,15 @@ pub struct ProductionBaseline {
     /// Optional per-style locked vertical metrics for multi-style families (`upright`, `italic`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub style_vertical_metrics: BTreeMap<String, VerticalMetrics>,
+    /// Optional locked OpenType `name` IDs (`"1"`, `"2"`, `"4"`, `"6"`, `"16"`, `"17"`) preventing CSS/OS mismatch.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub names: BTreeMap<String, String>,
+    /// Optional locked `OS/2` classification and selection flags.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os2_flags: Option<Os2FlagsBaseline>,
+    /// Optional locked `fvar` variable axis ranges.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fvar_axes: Vec<FvarAxisBaseline>,
     /// Optional SHA-256 digest of the canonical `STAT` table specification.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stat_digest: Option<String>,
@@ -55,6 +82,9 @@ pub struct ProductionBaseline {
     /// Expected advance widths keyed by bookmark or location tag -> glyph name -> width.
     #[serde(default)]
     pub advances: BTreeMap<String, BTreeMap<String, i32>>,
+    /// Optional default-location bounding boxes `[x_min, y_min, x_max, y_max]` for untouched-glyph lock.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub glyph_bboxes: BTreeMap<String, [i32; 4]>,
     /// Core shaping regression checks.
     #[serde(default)]
     pub shaping: Vec<ShapingAssertion>,

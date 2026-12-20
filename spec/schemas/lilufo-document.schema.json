@@ -797,6 +797,13 @@
             "type": "string"
           }
         },
+        "includes": {
+          "description": "Handwritten modular `.fea` files referenced by `include(...)` directives (`features/includes/<rel_path>`).",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
         "main_fea": {
           "description": "Entry-point `.fea` source (`features/main.fea`).",
           "type": [
@@ -948,6 +955,59 @@
         "license"
       ]
     },
+    "FvarAxisBaseline": {
+      "description": "Locked `fvar` axis range contract for variable production binaries.",
+      "type": "object",
+      "properties": {
+        "default": {
+          "type": "number",
+          "format": "double"
+        },
+        "max": {
+          "type": "number",
+          "format": "double"
+        },
+        "min": {
+          "type": "number",
+          "format": "double"
+        },
+        "tag": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tag",
+        "min",
+        "default",
+        "max"
+      ]
+    },
+    "GaspRecord": {
+      "description": "One OpenType `gasp` range record controlling grid-fitting and grayscale rendering by PPEM.",
+      "type": "object",
+      "properties": {
+        "behavior": {
+          "description": "Bitmask flags: `0x0001` gridfit, `0x0002` do_gray, `0x0004` symmetric_gridfit, `0x0008` symmetric_smoothing.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0
+          }
+        },
+        "max_ppem": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "max_ppem",
+        "behavior"
+      ]
+    },
     "Glyph": {
       "description": "Complete autonomous glyph record.",
       "type": "object",
@@ -985,6 +1045,13 @@
           ]
         },
         "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "opentype_category": {
+          "description": "Explicit OpenType `GDEF` class (`\"base\"`, `\"ligature\"`, `\"mark\"`, `\"component\"`),\ncorresponding to UFO 3 `public.openTypeCategories`.",
           "type": [
             "string",
             "null"
@@ -1043,6 +1110,18 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/Variant"
+          }
+        },
+        "variation_sequences": {
+          "description": "Optional Unicode Variation Sequences (`cmap` Format 14): `[[\"U+2600\", \"U+FE0F\"], ...]`.",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 2,
+            "minItems": 2
           }
         }
       },
@@ -1111,12 +1190,17 @@
           "const": "follow_node"
         },
         {
+          "description": "Connected handles scale and rotate proportionally to each adjacent segment's new chord\n(preserving smooth drawn-stroke retractions and locked H/V tangents without manual `.in`/`.out`).",
+          "type": "string",
+          "const": "proportional_chord"
+        },
+        {
           "description": "Connected handles rotate around the parent node along the circular-arc rotation angle.",
           "type": "string",
           "const": "rotate_with_tangent"
         },
         {
-          "description": "Handles are controlled by explicit separate trajectory targets.",
+          "description": "Handles are controlled by explicit separate `.in`/`.out` trajectory targets.",
           "type": "string",
           "const": "explicit"
         }
@@ -1130,6 +1214,133 @@
         "out",
         "both"
       ]
+    },
+    "HintingInfo": {
+      "description": "Optional PostScript CFF/Type 1 and TrueType hinting parameters (`style.hinting`).",
+      "type": "object",
+      "properties": {
+        "blue_fuzz": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768
+        },
+        "blue_scale": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "blue_shift": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768
+        },
+        "blue_values": {
+          "description": "PostScript primary alignment zones (`BlueValues`, paired `[min, max, ...]`).",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int16",
+            "maximum": 32767,
+            "minimum": -32768
+          }
+        },
+        "family_blues": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int16",
+            "maximum": 32767,
+            "minimum": -32768
+          }
+        },
+        "family_other_blues": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int16",
+            "maximum": 32767,
+            "minimum": -32768
+          }
+        },
+        "gasp": {
+          "description": "OpenType `gasp` range records.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GaspRecord"
+          }
+        },
+        "other_blues": {
+          "description": "PostScript secondary alignment zones (`OtherBlues`).",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int16",
+            "maximum": 32767,
+            "minimum": -32768
+          }
+        },
+        "stem_snap_h": {
+          "description": "PostScript horizontal stem widths (`StemSnapH`).",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int16",
+            "maximum": 32767,
+            "minimum": -32768
+          }
+        },
+        "stem_snap_v": {
+          "description": "PostScript vertical stem widths (`StemSnapV`).",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int16",
+            "maximum": 32767,
+            "minimum": -32768
+          }
+        },
+        "tt_cvt": {
+          "description": "Optional archival TrueType `cvt ` table values for dormant hinted fonts.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int16",
+            "maximum": 32767,
+            "minimum": -32768
+          }
+        },
+        "tt_fpgm_hex": {
+          "description": "Optional archival TrueType `fpgm` bytecode (lowercase hex).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tt_prep_hex": {
+          "description": "Optional archival TrueType `prep` bytecode (lowercase hex).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ttfautohint_args": {
+          "description": "Deterministic `ttfautohint` CLI options (when autohinting TrueType binaries).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
     },
     "HoiCompileMode": {
       "description": "Higher-Order Interpolation binary lowering target.",
@@ -1452,6 +1663,42 @@
         "width"
       ]
     },
+    "Os2FlagsBaseline": {
+      "description": "Locked `OS/2` flags contract for dormant-catalog surgical rebuilds.",
+      "type": "object",
+      "properties": {
+        "fs_selection": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "fs_type": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "weight_class": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "width_class": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "weight_class",
+        "width_class",
+        "fs_type",
+        "fs_selection"
+      ]
+    },
     "OutlineFormat": {
       "description": "Target binary outline representation.",
       "type": "string",
@@ -1487,6 +1734,44 @@
             "type": "string"
           },
           "default": {}
+        },
+        "fvar_axes": {
+          "description": "Optional locked `fvar` variable axis ranges.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FvarAxisBaseline"
+          }
+        },
+        "glyph_bboxes": {
+          "description": "Optional default-location bounding boxes `[x_min, y_min, x_max, y_max]` for untouched-glyph lock.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "maxItems": 4,
+            "minItems": 4
+          }
+        },
+        "names": {
+          "description": "Optional locked OpenType `name` IDs (`\"1\"`, `\"2\"`, `\"4\"`, `\"6\"`, `\"16\"`, `\"17\"`) preventing CSS/OS mismatch.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "os2_flags": {
+          "description": "Optional locked `OS/2` classification and selection flags.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Os2FlagsBaseline"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "served_ttf_sha256": {
           "description": "SHA-256 of the served binary this baseline was captured from.",
@@ -1811,9 +2096,342 @@
       }
     },
     "Segment": {
-      "description": "Causal zero-duplication contour segment tuple: M, L, Q, C, H, Z, or Q_RING.",
-      "type": "array",
-      "minItems": 1
+      "description": "Causal zero-duplication contour segment tuple: M, L, Q, C, H, Z, ZC, ZQ, or Q_RING.",
+      "oneOf": [
+        {
+          "type": "array",
+          "items": false,
+          "maxItems": 4,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "enum": [
+                "M",
+                "L",
+                "H"
+              ]
+            },
+            {
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+            },
+            {
+              "type": "array",
+              "items": false,
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "smooth": {
+                  "enum": [
+                    "corner",
+                    "g1",
+                    "g2"
+                  ]
+                },
+                "tangent": {
+                  "oneOf": [
+                    {
+                      "enum": [
+                        "h",
+                        "v"
+                      ]
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          ]
+        },
+        {
+          "type": "array",
+          "items": false,
+          "maxItems": 6,
+          "minItems": 5,
+          "prefixItems": [
+            {
+              "const": "C"
+            },
+            {
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+            },
+            {
+              "type": "array",
+              "items": false,
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ]
+            },
+            {
+              "type": "array",
+              "items": false,
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ]
+            },
+            {
+              "type": "array",
+              "items": false,
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "smooth": {
+                  "enum": [
+                    "corner",
+                    "g1",
+                    "g2"
+                  ]
+                },
+                "tangent": {
+                  "oneOf": [
+                    {
+                      "enum": [
+                        "h",
+                        "v"
+                      ]
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          ]
+        },
+        {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "type": "array",
+                "items": false,
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "smooth": {
+                    "enum": [
+                      "corner",
+                      "g1",
+                      "g2"
+                    ]
+                  },
+                  "tangent": {
+                    "oneOf": [
+                      {
+                        "enum": [
+                          "h",
+                          "v"
+                        ]
+                      },
+                      {
+                        "type": "number"
+                      }
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              }
+            ]
+          },
+          "minItems": 4,
+          "prefixItems": [
+            {
+              "const": "Q"
+            },
+            {
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+            },
+            {
+              "type": "array",
+              "items": false,
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "array",
+          "items": false,
+          "maxItems": 1,
+          "minItems": 1,
+          "prefixItems": [
+            {
+              "const": "Z"
+            }
+          ]
+        },
+        {
+          "type": "array",
+          "items": false,
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "const": "ZC"
+            },
+            {
+              "type": "array",
+              "items": false,
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ]
+            },
+            {
+              "type": "array",
+              "items": false,
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": false,
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              }
+            ]
+          },
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "const": "ZQ"
+            },
+            {
+              "type": "array",
+              "items": false,
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "array",
+          "items": false,
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "const": "Q_RING"
+            },
+            {
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": false,
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ]
+              },
+              "minItems": 2
+            }
+          ]
+        }
+      ]
     },
     "ShapedGlyphExpectation": {
       "description": "One expected HarfBuzz/HarfRust shaped glyph position.",
@@ -2289,6 +2907,17 @@
           "maximum": 32767,
           "minimum": -32768
         },
+        "axes": {
+          "description": "Optional per-style axis override when styles diverge in axis range or `avar` map\n(for example Upright having `wght + opsz` while Italic only varies `wght`).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AxesDocument"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "axis_pins": {
           "description": "Fixed axis coordinates for this style (for example `{\"ital\": 1}`).",
           "type": "object",
@@ -2327,6 +2956,17 @@
         "extensions": {
           "type": "object",
           "additionalProperties": true
+        },
+        "hinting": {
+          "description": "Optional PostScript/TrueType hinting and `gasp` configuration.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HintingInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "is_fixed_pitch": {
           "type": "boolean"
@@ -2828,6 +3468,13 @@
           },
           "maxItems": 2,
           "minItems": 2
+        },
+        "glyf_flags": {
+          "description": "Optional TrueType `glyf` composite flags preserved for 0-drift dormant font rebuilds\n(`\"use_my_metrics\"`, `\"round_xy_to_grid\"`, `\"overlap_compound\"`, `\"unscaled_component_offset\"`).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         },
         "id": {
           "type": "string"

@@ -196,7 +196,7 @@
       "note": "Pixel-fitted Neo-Grotesk double-story 'a' (Regular IoU 97.2%, Black IoU 98.9%) with cubic HOI trajectories solving tail-to-foot & counter preservation.",
       "origin": {
         "at": "@regular",
-        "sha256": "ea7ca1b70a866e7d",
+        "sha256": "d2c3847eb3a24be3",
         "width": 584,
         "anchors": {"bottom": [260, 0], "top": [283, 546]},
         "contours": [
@@ -220,7 +220,7 @@
               ["C", "arch_in_right", [341, 482], [404, 458], [404, 389], {"smooth": "g1", "tangent": "v"}],
               ["C", "cross_mid", [404, 326], [332, 320], [285, 312], {"smooth": "g1"}],
               ["C", "bowl_left", [183, 300], [40, 272], [40, 142], {"smooth": "g2", "tangent": "v"}],
-              ["Z", [40, 39], [122, -14]]
+              ["ZC", [40, 39], [122, -14]]
             ]
           },
           {
@@ -234,7 +234,7 @@
               ["C", "c_top_mid", [130, 206], [194, 237], [256, 242], {"smooth": "g1"}],
               ["C", "c_top_right", [306, 254], [359, 260], [404, 287], {"smooth": "corner"}],
               ["C", "c_right_low", [409, 247], [401, 206], [401, 167], {"smooth": "g1", "tangent": "v"}],
-              ["Z", [401, 95], [303, 51]]
+              ["ZC", [401, 95], [303, 51]]
             ]
           }
         ]

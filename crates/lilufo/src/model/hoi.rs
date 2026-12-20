@@ -27,9 +27,12 @@ pub enum HandlePolicy {
     /// Connected incoming/outgoing cubic handles inherit the parent node's nonlinear displacement.
     #[default]
     FollowNode,
+    /// Connected handles scale and rotate proportionally to each adjacent segment's new chord
+    /// (preserving smooth drawn-stroke retractions and locked H/V tangents without manual `.in`/`.out`).
+    ProportionalChord,
     /// Connected handles rotate around the parent node along the circular-arc rotation angle.
     RotateWithTangent,
-    /// Handles are controlled by explicit separate trajectory targets.
+    /// Handles are controlled by explicit separate `.in`/`.out` trajectory targets.
     Explicit,
 }
 
