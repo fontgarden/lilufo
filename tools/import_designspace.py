@@ -1008,7 +1008,10 @@ def import_designspace(
     # Glyphs: topology declared ONCE in `origin`; compatible coordinate rows in `samples`.
     ps_names = dict(lib.get("public.postscriptNames", {}))
     ot_categories = dict(lib.get("public.openTypeCategories", {}))
-    skip_export = set(lib.get("public.skipExportGlyphs", []))
+    ds_lib = dict(getattr(ds, "lib", None) or {})
+    skip_export = set(lib.get("public.skipExportGlyphs", [])) | set(
+        ds_lib.get("public.skipExportGlyphs", [])
+    )
     # Map UFO `public.unicodeVariationSequences` (`{vs_hex: {base_hex: glyph_name}}`) -> per-glyph list.
     uvs_by_glyph: dict[str, list[list[str]]] = {}
     raw_uvs = lib.get("public.unicodeVariationSequences", {})

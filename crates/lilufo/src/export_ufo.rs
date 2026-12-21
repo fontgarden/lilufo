@@ -1010,6 +1010,7 @@ fn export_designspace_inner(
         &avar2_spans,
         &variant_rules,
         &ps_names,
+        &skip_export,
     )?;
     fs::write(&ds_path, ds_xml).map_err(|e| format!("writing {}: {e}", ds_path.display()))?;
 
@@ -2281,6 +2282,7 @@ fn render_designspace(
     avar2_spans: &[Avar2HoiSpan],
     variant_rules: &[VariantRule],
     ps_names: &BTreeMap<String, String>,
+    skip_export: &[String],
 ) -> Result<String, String> {
     let has_mappings = !avar2_spans.is_empty() || axes_doc.is_some_and(|a| !a.avar2.is_empty());
     let ds_version = if has_mappings { "5.1" } else { "5.0" };
@@ -2719,16 +2721,27 @@ fn render_designspace(
         out.push_str("  </rules>\n");
     }
 
-    if !ps_names.is_empty() {
-        out.push_str("  <lib>\n    <dict>\n      <key>UFO.lib</key>\n      <dict>\n        <key>public.postscriptNames</key>\n        <dict>\n");
-        for (k, v) in ps_names {
-            out.push_str(&format!(
-                "          <key>{}</key>\n          <string>{}</string>\n",
-                xml_esc(k),
-                xml_esc(v)
-            ));
+    if !ps_names.is_empty() || !skip_export.is_empty() {
+        out.push_str("  <lib>\n    <dict>\n");
+        if !ps_names.is_empty() {
+            out.push_str("      <key>UFO.lib</key>\n      <dict>\n        <key>public.postscriptNames</key>\n        <dict>\n");
+            for (k, v) in ps_names {
+                out.push_str(&format!(
+                    "          <key>{}</key>\n          <string>{}</string>\n",
+                    xml_esc(k),
+                    xml_esc(v)
+                ));
+            }
+            out.push_str("        </dict>\n      </dict>\n");
         }
-        out.push_str("        </dict>\n      </dict>\n    </dict>\n  </lib>\n");
+        if !skip_export.is_empty() {
+            out.push_str("      <key>public.skipExportGlyphs</key>\n      <array>\n");
+            for g in skip_export {
+                out.push_str(&format!("        <string>{}</string>\n", xml_esc(g)));
+            }
+            out.push_str("      </array>\n");
+        }
+        out.push_str("    </dict>\n  </lib>\n");
     }
 
     out.push_str("</designspace>\n");
@@ -3047,11 +3060,11 @@ fn render_lib_plist(
             );
         }
     }
-    out.push_str("    <key>public.glyphOrder</key>\n    <array>\n");
+    out.push_str("\t<key>public.glyphOrder</key>\n\t<array>\n");
     for g in glyph_order {
-        out.push_str(&format!("      <string>{}</string>\n", xml_esc(g)));
+        out.push_str(&format!("\t\t<string>{}</string>\n", xml_esc(g)));
     }
-    out.push_str("    </array>\n");
+    out.push_str("\t</array>\n");
 
     let ot_cats: BTreeMap<&str, &str> = glyphs
         .iter()
