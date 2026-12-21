@@ -169,6 +169,8 @@ pub enum HoiCompileMode {
     SampledGvar,
     /// Exact OpenType `avar` v2 polynomial linked axes (CoreText, HarfBuzz, FreeType, Chrome 148+).
     Avar2Polynomial,
+    /// Compact 2-axis Bernstein & 2-axis trigonometric `avar` v2 basis lowering (supports default-crossing spans & arbitrary-angle arcs).
+    Avar2Basis,
     /// Emit both a compact `avar2` web `.woff2` and a universally compatible sampled `.ttf`.
     #[default]
     Dual,

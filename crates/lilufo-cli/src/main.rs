@@ -20,6 +20,7 @@ use lilufo::{
 enum CliHoiMode {
     SampledGvar,
     Avar2Polynomial,
+    Avar2Basis,
     Dual,
 }
 
@@ -28,6 +29,7 @@ impl From<CliHoiMode> for HoiCompileMode {
         match m {
             CliHoiMode::SampledGvar => Self::SampledGvar,
             CliHoiMode::Avar2Polynomial => Self::Avar2Polynomial,
+            CliHoiMode::Avar2Basis => Self::Avar2Basis,
             CliHoiMode::Dual => Self::Dual,
         }
     }
@@ -104,7 +106,7 @@ enum Command {
         out: PathBuf,
         #[arg(long)]
         style: Option<String>,
-        /// HOI lowering mode (`sampled-gvar` or `avar2-polynomial`).
+        /// HOI lowering mode (`sampled-gvar`, `avar2-polynomial`, `avar2-basis`, or `dual`).
         #[arg(long, value_enum, default_value_t = CliHoiMode::SampledGvar)]
         hoi_mode: CliHoiMode,
     },
@@ -115,7 +117,7 @@ enum Command {
         out: PathBuf,
         #[arg(long)]
         style: Option<String>,
-        /// HOI lowering mode (`sampled-gvar`, `avar2-polynomial`, or `dual`).
+        /// HOI lowering mode (`sampled-gvar`, `avar2-polynomial`, `avar2-basis`, or `dual`).
         #[arg(long, value_enum, default_value_t = CliHoiMode::SampledGvar)]
         hoi_mode: CliHoiMode,
         /// Path to the `fontc` executable (used for `sampled-gvar`).
@@ -399,6 +401,7 @@ fn run(cli: Cli) -> Result<(), String> {
              -> Result<(), String> {
                 let tag = match m {
                     HoiCompileMode::Avar2Polynomial => "avar2",
+                    HoiCompileMode::Avar2Basis => "avar2-basis",
                     _ => "sampled",
                 };
                 let temp_dir = ds_keep.clone().unwrap_or_else(|| {
@@ -414,7 +417,10 @@ fn run(cli: Cli) -> Result<(), String> {
                 {
                     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
                 }
-                let status = if m == HoiCompileMode::Avar2Polynomial {
+                let status = if matches!(
+                    m,
+                    HoiCompileMode::Avar2Polynomial | HoiCompileMode::Avar2Basis
+                ) {
                     ProcessCommand::new(&fontmake)
                         .arg("-m")
                         .arg(&report.designspace_path)

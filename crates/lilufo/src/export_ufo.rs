@@ -27,23 +27,61 @@ use crate::model::{
     VarcComponent, Winding,
 };
 
-/// One hidden-axis polynomial HOI span lowered into OpenType `avar` v2 + 2- or 3-master `gvar`.
+/// Unique key for an `avar` v2 HOI span: `(axis, a0_milli, a1_milli, timing_json, trig_sweep_mdeg)`.
+/// `trig_sweep_mdeg` is `None` for monomial/Bernstein spans and `Some(millidegrees)` for trigonometric arcs.
+type Avar2SpanKey = (String, i64, i64, String, Option<i64>);
+
+/// One hidden companion axis channel for `Avar2Basis` (Bernstein or Trigonometric).
+#[derive(Clone, Debug)]
+struct BasisChannel {
+    /// Component index: `0` = `dc1` / quad `dc` / trig `r0`, `1` = `dc2` / trig `r0_perp`.
+    component: u8,
+    /// Positive peak magnitude `M` multiplying the raw component vector.
+    scale: f64,
+    /// `+1.0` or `-1.0` so single-sided negative functions map cleanly onto `[0, 100]`.
+    sign: f64,
+    /// True when the normalized curve crosses zero (`min=-100, default=0, max=100`);
+    /// false when single-sided (`min=0, default=0, max=100`).
+    bipolar: bool,
+    /// Sampled `(t, h_val)` stops for `t in [0, 1]` and `h_val in [-100, 100]` (or `[0, 100]`).
+    stops: Vec<(f64, f64)>,
+}
+
+/// Lowering basis family for an `avar` v2 HOI span.
+#[derive(Clone, Debug)]
+enum Avar2SpanKind {
+    /// Legacy 2- or 3-axis monomial polynomial lowering (`Avar2Polynomial`).
+    Monomial {
+        /// True when the span sits on the negative side of `axis.default` (`a1 <= default`),
+        /// so hidden axes ramp `0` at `a1` -> `100` at `a0` and `(dc1, dc2)` swap symmetrically.
+        reversed: bool,
+        /// True iff every trajectory sharing this span is a strict degree-2 `QuadraticBezier`.
+        quadratic_only: bool,
+    },
+    /// 1-axis quadratic or 2-axis cubic Bernstein basis lowering (`Avar2Basis`).
+    Bernstein {
+        quadratic_only: bool,
+        channels: Vec<BasisChannel>,
+    },
+    /// 2-axis trigonometric circular-arc basis lowering (`Avar2Basis`) for any signed sweep angle.
+    TrigArc {
+        sweep_rad: f64,
+        channels: Vec<BasisChannel>,
+    },
+}
+
+/// One hidden-axis HOI span lowered into OpenType `avar` v2 + `gvar`.
 #[derive(Clone, Debug)]
 struct Avar2HoiSpan {
-    span_key: (String, i64, i64, String),
+    span_key: Avar2SpanKey,
     axis_tag: String,
     a0: f64,
     a1: f64,
-    /// True when the span sits on the negative side of `axis.default` (`a1 <= default`),
-    /// so hidden axes ramp `0` at `a1` -> `100` at `a0` and `(dc1, dc2)` swap symmetrically.
-    reversed: bool,
     /// Whether any trajectory on this span varies across orthogonal axes (`support`, `chord`, or `circular_arc`).
     needs_orthogonal_slices: bool,
-    /// True iff every trajectory sharing this span is a strict degree-2 `QuadraticBezier`
-    /// (with no non-corner joins elevating the curve to degree 3).
-    quadratic_only: bool,
     timing: TrajectoryTiming,
-    /// Two (degree 2) or three (degree 3) hidden companion axis tags (`0..=100`, `hidden=1`).
+    kind: Avar2SpanKind,
+    /// Allocated hidden companion axis tags (`hidden=1`).
     hidden_tags: Vec<String>,
     /// Human-readable names matching `hidden_tags`.
     hidden_names: Vec<String>,
@@ -56,19 +94,33 @@ struct MasterEntry {
     loc: CoordMap,
     /// Coordinate key over the original (non-hidden) axes for sparse/full classification.
     base_key: Vec<(String, i64)>,
-    poly_override: Option<PolyMasterOverride>,
+    poly_override: Option<HoiMasterOverride>,
 }
 
-/// Optional polynomial master override for one of the 3 hidden-axis HOI masters (`degree 1, 2, or 3`).
+/// Optional hidden-axis master override for `avar2_polynomial` or `avar2_basis`.
 #[derive(Clone, Debug)]
-struct PolyMasterOverride {
-    span_key: (String, i64, i64, String),
-    /// Orthogonal slice user coordinates (with `span.axis_tag` pinned to `default`).
-    orth_loc: CoordMap,
-    /// Matches `Avar2HoiSpan::reversed`.
-    reversed: bool,
-    /// `1` -> `Base + 3*dc1`, `2` -> `Base + 3*dc2 - 3*dc1`, `3` -> `Base` (gives `d3 = 3*dc1 - 3*dc2`).
-    stage: u8,
+enum HoiMasterOverride {
+    /// Legacy monomial polynomial stage (`1`, `2`, or `3`).
+    Monomial {
+        span_key: Avar2SpanKey,
+        /// Orthogonal slice user coordinates (with `span.axis_tag` pinned to `default`).
+        orth_loc: CoordMap,
+        reversed: bool,
+        /// `1` -> `Base + 3*dc1`, `2` -> `Base + 3*dc2 - 3*dc1`, `3` -> `Base`.
+        stage: u8,
+    },
+    /// Rank-1 basis master (`Avar2Basis`): one hidden axis at `+100` or `-100`, all others `0`.
+    Basis {
+        span_key: Avar2SpanKey,
+        /// Orthogonal slice user coordinates (with `span.axis_tag` pinned to `default`).
+        orth_loc: CoordMap,
+        /// True for trigonometric circular-arc basis, false for Bernstein basis.
+        is_trig: bool,
+        /// Component index (`0` or `1`).
+        component: u8,
+        /// Signed multiplier (`±scale * sign`) applied to the component vector (`dc1`/`dc2` or `r0`/`r0_perp`).
+        factor: f64,
+    },
 }
 
 /// `(rule_name, base_glyph, alt_glyph, condition_box)` exported to DesignSpace `<rules>`.
@@ -103,7 +155,7 @@ pub fn export_designspace(
     export_designspace_inner(doc, style_name, out_dir, HoiCompileMode::SampledGvar, true)
 }
 
-/// Export a `lilufo` document using an explicit [`HoiCompileMode`] (`SampledGvar` or `Avar2Polynomial`).
+/// Export a `lilufo` document using an explicit [`HoiCompileMode`] (`SampledGvar`, `Avar2Polynomial`, or `Avar2Basis`).
 pub fn export_designspace_with_mode(
     doc: &Document,
     style_name: Option<&str>,
@@ -160,7 +212,7 @@ fn export_designspace_inner(
     let mut sparse_glyphs_by_loc: BTreeMap<Vec<(String, i64)>, BTreeSet<String>> = BTreeMap::new();
 
     let mut push_loc =
-        |label: String, loc: CoordMap, poly: Option<PolyMasterOverride>, mark_full: bool| -> bool {
+        |label: String, loc: CoordMap, poly: Option<HoiMasterOverride>, mark_full: bool| -> bool {
             let filled = fill_defaults(axes, &loc);
             let key = coord_key(&filled);
             if mark_full {
@@ -304,7 +356,10 @@ fn export_designspace_inner(
         .unwrap_or(0.25);
     let mut hoi_peak_count = 0usize;
     let mut avar2_spans: Vec<Avar2HoiSpan> = Vec::new();
-    let mut avar2_span_seen: BTreeSet<(String, i64, i64, String)> = BTreeSet::new();
+    let mut avar2_span_seen: BTreeSet<Avar2SpanKey> = BTreeSet::new();
+    // Trajectories handled by `avar2` per glyph (keyed by glyph name -> set of trajectory IDs),
+    // stripped during non-default `sampled_gvar` fallback master evaluation to prevent double-contribution.
+    let mut avar2_handled_trajs: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut used_axis_tags: BTreeSet<String> = axes
         .map(|a| a.axes.iter().map(|ax| ax.tag.clone()).collect())
         .unwrap_or_default();
@@ -313,13 +368,20 @@ fn export_designspace_inner(
     let mut span_segments: BTreeMap<(String, i64, i64), (f64, f64, usize)> = BTreeMap::new();
     if bake_hoi {
         let mut next_hidden_idx = 0usize;
-        for glyph in glyphs.values() {
+        for (gname, glyph) in glyphs {
             // Collect trajectories from base glyph AND any topological variants.
-            let mut all_trajs: Vec<&crate::model::Trajectory> = glyph.trajectories.iter().collect();
+            let mut all_trajs: Vec<(String, &crate::model::Trajectory)> = glyph
+                .trajectories
+                .iter()
+                .map(|t| (gname.clone(), t))
+                .collect();
             for v in &glyph.variants {
-                all_trajs.extend(v.trajectories.iter());
+                let alt_name = format!("{gname}.{}", v.id);
+                for t in &v.trajectories {
+                    all_trajs.push((alt_name.clone(), t));
+                }
             }
-            for traj in all_trajs {
+            for (owner_name, traj) in all_trajs {
                 if traj.suspended.is_some() {
                     continue;
                 }
@@ -331,17 +393,10 @@ fn export_designspace_inner(
                     continue;
                 }
                 let tkey = timing_key(&traj.timing);
-                let poly_key = (
-                    traj.axis.clone(),
-                    (a0 * 1000.0).round() as i64,
-                    (a1 * 1000.0).round() as i64,
-                    tkey,
-                );
-                let sample_key = (
-                    traj.axis.clone(),
-                    (a0 * 1000.0).round() as i64,
-                    (a1 * 1000.0).round() as i64,
-                );
+                let a0_m = (a0 * 1000.0).round() as i64;
+                let a1_m = (a1 * 1000.0).round() as i64;
+                let poly_key: Avar2SpanKey = (traj.axis.clone(), a0_m, a1_m, tkey.clone(), None);
+                let sample_key = (traj.axis.clone(), a0_m, a1_m);
                 let ax_default = axes
                     .and_then(|a| a.axis(&traj.axis))
                     .map_or(a0, |a| a.default);
@@ -352,94 +407,105 @@ fn export_designspace_inner(
                     || traj.frame == TrajectoryFrame::Chord
                     || traj.frame == TrajectoryFrame::World
                     || matches!(traj.curve, TrajectoryCurve::CircularArc { .. });
-
-                // C4 & H2 fix: resolve actual CircularArc sweep across ALL targets & orthogonal slices
-                // BEFORE choosing avar2_polynomial; also route ProportionalChord to sampled_gvar.
-                let arc_ok_for_poly = match &traj.curve {
-                    TrajectoryCurve::CircularArc {
-                        center,
-                        direction,
-                        sweep_deg,
-                    } => {
-                        let cw = direction == "cw";
-                        let mut max_sweep = sweep_deg.map_or(0.0_f64, |d| d.abs().to_radians());
-                        if max_sweep <= std::f64::consts::FRAC_PI_2 + 1e-4 {
-                            let mut check_slices: Vec<CoordMap> = vec![default_loc.clone()];
-                            for loc in &full_slices_snapshot {
-                                let mut s = fill_defaults(axes, loc);
-                                s.insert(traj.axis.clone(), ax_default);
-                                if !check_slices.iter().any(|x| coord_key(x) == coord_key(&s)) {
-                                    check_slices.push(s);
-                                }
-                            }
-                            for orth in &check_slices {
-                                let mut loc0 = orth.clone();
-                                loc0.insert(traj.axis.clone(), a0);
-                                let mut loc1 = orth.clone();
-                                loc1.insert(traj.axis.clone(), a1);
-                                let e0 = evaluate_glyph_at_effective(glyph, axes, &loc0, false)?;
-                                let e1 = evaluate_glyph_at_effective(glyph, axes, &loc1, false)?;
-                                for contour in &glyph.origin.contours {
-                                    let (Some(r0), Some(r1)) = (
-                                        e0.contour_rows.get(&contour.id),
-                                        e1.contour_rows.get(&contour.id),
-                                    ) else {
-                                        continue;
-                                    };
-                                    for seg in &contour.segments {
-                                        let Some(k) = seg.sample_key() else {
-                                            continue;
-                                        };
-                                        let addr = format!("{}.{k}", contour.id);
-                                        if !traj.targets.iter().any(|pat| {
-                                            pat.strip_suffix('*')
-                                                .map_or(addr == *pat, |pref| addr.starts_with(pref))
-                                        }) {
-                                            continue;
-                                        }
-                                        if let (Some(pts0), Some(pts1)) = (r0.get(k), r1.get(k)) {
-                                            for (&p0, &p1) in pts0.iter().zip(pts1) {
-                                                let sw = circular_arc_sweep(
-                                                    p0, p1, *center, cw, *sweep_deg,
-                                                )
-                                                .abs();
-                                                max_sweep = max_sweep.max(sw);
-                                            }
-                                        }
-                                    }
-                                }
-                                let m0 = collect_target_positions(&glyph.origin.contours, &e0);
-                                let m1 = collect_target_positions(&glyph.origin.contours, &e1);
-                                for (addr, &p0) in &m0 {
-                                    if (addr.starts_with("anchor:")
-                                        || addr.starts_with("component:"))
-                                        && traj.targets.iter().any(|pat| {
-                                            pat.strip_suffix('*')
-                                                .map_or(addr == pat, |pref| addr.starts_with(pref))
-                                        })
-                                        && let Some(&p1) = m1.get(addr)
-                                    {
-                                        let sw =
-                                            circular_arc_sweep(p0, p1, *center, cw, *sweep_deg)
-                                                .abs();
-                                        max_sweep = max_sweep.max(sw);
-                                    }
-                                }
-                            }
-                        }
-                        max_sweep <= std::f64::consts::FRAC_PI_2 + 1e-4
-                    }
-                    _ => true,
-                };
-
-                let can_use_avar2_poly = effective_mode == HoiCompileMode::Avar2Polynomial
-                    && !crosses_default
-                    && traj.handle_policy != HandlePolicy::ProportionalChord
-                    && arc_ok_for_poly;
                 let is_strict_quadratic =
                     matches!(traj.curve, TrajectoryCurve::QuadraticBezier { .. })
                         && traj.join_lower.as_deref().is_none_or(|j| j == "corner")
                         && traj.join_upper.as_deref().is_none_or(|j| j == "corner");
+
+                // Analyze CircularArc sweeps across ALL targets & orthogonal slices once.
+                let arc_analysis = match &traj.curve {
+                    TrajectoryCurve::CircularArc {
+                        center,
+                        direction,
+                        sweep_deg,
+                    } => Some(analyze_circular_arc(
+                        glyph,
+                        axes,
+                        &default_loc,
+                        &full_slices_snapshot,
+                        traj,
+                        a0,
+                        a1,
+                        *center,
+                        direction == "cw",
+                        *sweep_deg,
+                    )?),
+                    _ => None,
+                };
+
+                if effective_mode == HoiCompileMode::Avar2Basis
+                    && traj.handle_policy != HandlePolicy::ProportionalChord
+                {
+                    let basis_choice: Option<(Avar2SpanKey, Avar2SpanKind)> = match &arc_analysis {
+                        Some(info) if info.max_abs_sweep > std::f64::consts::FRAC_PI_2 + 1e-4 => {
+                            info.uniform_trig_sweep.map(|sweep_rad| {
+                                let sweep_mdeg = (sweep_rad.to_degrees() * 1000.0).round() as i64;
+                                let key = (
+                                    traj.axis.clone(),
+                                    a0_m,
+                                    a1_m,
+                                    tkey.clone(),
+                                    Some(sweep_mdeg),
+                                );
+                                (
+                                    key,
+                                    Avar2SpanKind::TrigArc {
+                                        sweep_rad,
+                                        channels: Vec::new(),
+                                    },
+                                )
+                            })
+                        }
+                        _ => Some((
+                            poly_key.clone(),
+                            Avar2SpanKind::Bernstein {
+                                quadratic_only: is_strict_quadratic,
+                                channels: Vec::new(),
+                            },
+                        )),
+                    };
+
+                    if let Some((bkey, bkind)) = basis_choice {
+                        if avar2_span_seen.insert(bkey.clone()) {
+                            avar2_spans.push(Avar2HoiSpan {
+                                span_key: bkey,
+                                axis_tag: traj.axis.clone(),
+                                a0,
+                                a1,
+                                needs_orthogonal_slices: needs_orth,
+                                timing: traj.timing.clone(),
+                                kind: bkind,
+                                hidden_tags: Vec::new(),
+                                hidden_names: Vec::new(),
+                            });
+                        } else if let Some(existing) =
+                            avar2_spans.iter_mut().find(|s| s.span_key == bkey)
+                        {
+                            if needs_orth {
+                                existing.needs_orthogonal_slices = true;
+                            }
+                            if let Avar2SpanKind::Bernstein { quadratic_only, .. } =
+                                &mut existing.kind
+                                && !is_strict_quadratic
+                            {
+                                *quadratic_only = false;
+                            }
+                        }
+                        avar2_handled_trajs
+                            .entry(owner_name)
+                            .or_default()
+                            .insert(traj.id.clone());
+                        continue;
+                    }
+                }
+
+                let arc_ok_for_poly = arc_analysis
+                    .as_ref()
+                    .is_none_or(|info| info.max_abs_sweep <= std::f64::consts::FRAC_PI_2 + 1e-4);
+                let can_use_avar2_poly = effective_mode == HoiCompileMode::Avar2Polynomial
+                    && !crosses_default
+                    && traj.handle_policy != HandlePolicy::ProportionalChord
+                    && arc_ok_for_poly;
                 if can_use_avar2_poly {
                     if avar2_span_seen.insert(poly_key.clone()) {
                         avar2_spans.push(Avar2HoiSpan {
@@ -447,10 +513,12 @@ fn export_designspace_inner(
                             axis_tag: traj.axis.clone(),
                             a0,
                             a1,
-                            reversed,
                             needs_orthogonal_slices: needs_orth,
-                            quadratic_only: is_strict_quadratic,
                             timing: traj.timing.clone(),
+                            kind: Avar2SpanKind::Monomial {
+                                reversed,
+                                quadratic_only: is_strict_quadratic,
+                            },
                             hidden_tags: Vec::new(),
                             hidden_names: Vec::new(),
                         });
@@ -460,10 +528,16 @@ fn export_designspace_inner(
                         if needs_orth {
                             existing.needs_orthogonal_slices = true;
                         }
-                        if !is_strict_quadratic {
-                            existing.quadratic_only = false;
+                        if let Avar2SpanKind::Monomial { quadratic_only, .. } = &mut existing.kind
+                            && !is_strict_quadratic
+                        {
+                            *quadratic_only = false;
                         }
                     }
+                    avar2_handled_trajs
+                        .entry(owner_name)
+                        .or_default()
+                        .insert(traj.id.clone());
                     continue;
                 }
                 let segs = estimate_trajectory_segments(axes, glyph, traj, max_err)?;
@@ -518,25 +592,111 @@ fn export_designspace_inner(
                 }
             }
         }
-        // Allocate exact hidden axis count per span (2 for quadratic-only spans, 3 for cubic/arc).
+        // Build basis channels (for Avar2Basis) and allocate exact hidden axis count per span.
         for (idx, span) in avar2_spans.iter_mut().enumerate() {
-            let count = if span.quadratic_only { 2 } else { 3 };
+            let t_def = axes.and_then(|a| a.axis(&span.axis_tag)).and_then(|ax| {
+                let n0 = ax.normalize(span.a0);
+                let n1 = ax.normalize(span.a1);
+                if (n0 < -1e-6 && n1 > 1e-6) || (n1 < -1e-6 && n0 > 1e-6) {
+                    Some((-n0) / (n1 - n0))
+                } else {
+                    None
+                }
+            });
+            let timing = span.timing.clone();
+            let is_linear_timing = matches!(&timing, TrajectoryTiming::Linear)
+                || matches!(&timing, TrajectoryTiming::Preset(p) if p == "linear");
+            let count = match &mut span.kind {
+                Avar2SpanKind::Monomial { quadratic_only, .. } => {
+                    if *quadratic_only {
+                        2
+                    } else {
+                        3
+                    }
+                }
+                Avar2SpanKind::Bernstein {
+                    quadratic_only,
+                    channels,
+                } => {
+                    let num_steps = if is_linear_timing { 20 } else { 24 };
+                    channels.clear();
+                    if *quadratic_only {
+                        if let Some(ch) = build_basis_channel(0, num_steps, t_def, |t| {
+                            let s = timing.progress(t);
+                            3.0 * s * (1.0 - s)
+                        }) {
+                            channels.push(ch);
+                        }
+                    } else {
+                        if let Some(ch0) = build_basis_channel(0, num_steps, t_def, |t| {
+                            let s = timing.progress(t);
+                            let omt = 1.0 - s;
+                            3.0 * s * omt * omt
+                        }) {
+                            channels.push(ch0);
+                        }
+                        if let Some(ch1) = build_basis_channel(1, num_steps, t_def, |t| {
+                            let s = timing.progress(t);
+                            3.0 * s * s * (1.0 - s)
+                        }) {
+                            channels.push(ch1);
+                        }
+                    }
+                    channels.len()
+                }
+                Avar2SpanKind::TrigArc {
+                    sweep_rad,
+                    channels,
+                } => {
+                    let theta_total = *sweep_rad;
+                    let num_steps = if theta_total.abs() <= std::f64::consts::PI + 1e-4 {
+                        24
+                    } else {
+                        36
+                    };
+                    let cos_end_minus_1 = theta_total.cos() - 1.0;
+                    let sin_end = theta_total.sin();
+                    channels.clear();
+                    if let Some(ch0) = build_basis_channel(0, num_steps, t_def, |t| {
+                        let s = timing.progress(t);
+                        ((s * theta_total).cos() - 1.0) - s * cos_end_minus_1
+                    }) {
+                        channels.push(ch0);
+                    }
+                    if let Some(ch1) = build_basis_channel(1, num_steps, t_def, |t| {
+                        let s = timing.progress(t);
+                        (s * theta_total).sin() - s * sin_end
+                    }) {
+                        channels.push(ch1);
+                    }
+                    channels.len()
+                }
+            };
             span.hidden_tags =
                 allocate_hidden_tags(count, &mut next_hidden_idx, &mut used_axis_tags);
             span.hidden_names = (1..=count).map(|k| format!("HOI {idx} Axis {k}")).collect();
         }
     }
 
-    // Build augmented AxesDocument when avar2 polynomial hidden companion axes are present.
+    // Build augmented AxesDocument when avar2 hidden companion axes are present.
     let mut export_axes = axes.cloned().unwrap_or_default();
     for span in &avar2_spans {
-        for (tag, name) in span.hidden_tags.iter().zip(&span.hidden_names) {
+        for (ch_idx, (tag, name)) in span.hidden_tags.iter().zip(&span.hidden_names).enumerate() {
+            let axis_min = match &span.kind {
+                Avar2SpanKind::Bernstein { channels, .. }
+                | Avar2SpanKind::TrigArc { channels, .. }
+                    if channels.get(ch_idx).is_some_and(|c| c.bipolar) =>
+                {
+                    -100.0
+                }
+                _ => 0.0,
+            };
             export_axes.axes.push(Axis {
                 tag: tag.clone(),
                 name: name.clone(),
                 kind: AxisKind::Parametric,
                 hidden: true,
-                min: 0.0,
+                min: axis_min,
                 default: 0.0,
                 max: 100.0,
                 values: vec![],
@@ -555,12 +715,8 @@ fn export_designspace_inner(
     let mut seen_export_keys: BTreeSet<Vec<(String, i64)>> =
         master_locs.iter().map(|e| coord_key(&e.loc)).collect();
 
-    // Emit 2 (quadratic-only) or 3 (cubic/arc) polynomial hidden-axis masters per avar2 HOI span
-    // on the default slice, plus cross-axis interaction masters on any non-default orthogonal pole
-    // when chord/support varies:
-    //   stage 1: (H1=100, H2=0[, H3=0])   -> Base(orth) + 3*dc1
-    //   stage 2: (H1=100, H2=100[, H3=0]) -> Base(orth) + 3*dc2 - 3*dc1 (== Base for quadratic)
-    //   stage 3: (H1=100, H2=100, H3=100) -> Base(orth) (gives delta3 = 3*dc1 - 3*dc2; omitted when degree 2)
+    // Emit hidden-axis masters per avar2 HOI span on the default slice, plus cross-axis
+    // interaction masters on any non-default orthogonal pole when chord/support varies.
     for span in &avar2_spans {
         let mut poly_slices: Vec<CoordMap> = vec![default_loc.clone()];
         let mut poly_seen: BTreeSet<Vec<(String, i64)>> = BTreeSet::new();
@@ -577,34 +733,82 @@ fn export_designspace_inner(
                 }
             }
         }
-        let max_stage = span.hidden_tags.len() as u8;
-        for (slice_idx, orth_loc) in poly_slices.into_iter().enumerate() {
-            let mut base = fill_defaults(Some(&export_axes), &orth_loc);
-            let slice_tag = if slice_idx == 0 {
-                String::new()
-            } else {
-                format!("_s{slice_idx}")
-            };
-            for stage in 1..=max_stage {
-                let active_count = usize::from(stage);
-                for (k, tag) in span.hidden_tags.iter().enumerate() {
-                    base.insert(tag.clone(), if k < active_count { 100.0 } else { 0.0 });
+        match &span.kind {
+            Avar2SpanKind::Monomial { reversed, .. } => {
+                let max_stage = span.hidden_tags.len() as u8;
+                for (slice_idx, orth_loc) in poly_slices.into_iter().enumerate() {
+                    let mut base = fill_defaults(Some(&export_axes), &orth_loc);
+                    let slice_tag = if slice_idx == 0 {
+                        String::new()
+                    } else {
+                        format!("_s{slice_idx}")
+                    };
+                    for stage in 1..=max_stage {
+                        let active_count = usize::from(stage);
+                        for (k, tag) in span.hidden_tags.iter().enumerate() {
+                            base.insert(tag.clone(), if k < active_count { 100.0 } else { 0.0 });
+                        }
+                        let key = coord_key(&base);
+                        if seen_export_keys.insert(key.clone()) {
+                            full_master_keys.insert(key.clone());
+                            master_locs.push(MasterEntry {
+                                label: format!("HOI_{}{slice_tag}_poly{stage}", span.axis_tag),
+                                loc: base.clone(),
+                                base_key: key,
+                                poly_override: Some(HoiMasterOverride::Monomial {
+                                    span_key: span.span_key.clone(),
+                                    orth_loc: orth_loc.clone(),
+                                    reversed: *reversed,
+                                    stage,
+                                }),
+                            });
+                            hoi_peak_count += 1;
+                        }
+                    }
                 }
-                let key = coord_key(&base);
-                if seen_export_keys.insert(key.clone()) {
-                    full_master_keys.insert(key.clone());
-                    master_locs.push(MasterEntry {
-                        label: format!("HOI_{}{slice_tag}_poly{stage}", span.axis_tag),
-                        loc: base.clone(),
-                        base_key: key,
-                        poly_override: Some(PolyMasterOverride {
-                            span_key: span.span_key.clone(),
-                            orth_loc: orth_loc.clone(),
-                            reversed: span.reversed,
-                            stage,
-                        }),
-                    });
-                    hoi_peak_count += 1;
+            }
+            Avar2SpanKind::Bernstein { channels, .. } | Avar2SpanKind::TrigArc { channels, .. } => {
+                let is_trig = matches!(span.kind, Avar2SpanKind::TrigArc { .. });
+                let kind_tag = if is_trig { "trig" } else { "bern" };
+                for (slice_idx, orth_loc) in poly_slices.into_iter().enumerate() {
+                    let slice_tag = if slice_idx == 0 {
+                        String::new()
+                    } else {
+                        format!("_s{slice_idx}")
+                    };
+                    for (ch_idx, (ch, htag)) in channels.iter().zip(&span.hidden_tags).enumerate() {
+                        let poles: &[(f64, &str)] = if ch.bipolar {
+                            &[(100.0, "p"), (-100.0, "n")]
+                        } else {
+                            &[(100.0, "")]
+                        };
+                        for &(pole_val, pole_suffix) in poles {
+                            let mut loc = fill_defaults(Some(&export_axes), &orth_loc);
+                            loc.insert(htag.clone(), pole_val);
+                            let key = coord_key(&loc);
+                            if seen_export_keys.insert(key.clone()) {
+                                full_master_keys.insert(key.clone());
+                                let sign_mul = if pole_val >= 0.0 { 1.0 } else { -1.0 };
+                                master_locs.push(MasterEntry {
+                                    label: format!(
+                                        "HOI_{}{slice_tag}_{kind_tag}{}{pole_suffix}",
+                                        span.axis_tag,
+                                        ch_idx + 1
+                                    ),
+                                    loc,
+                                    base_key: key,
+                                    poly_override: Some(HoiMasterOverride::Basis {
+                                        span_key: span.span_key.clone(),
+                                        orth_loc: orth_loc.clone(),
+                                        is_trig,
+                                        component: ch.component,
+                                        factor: sign_mul * ch.scale * ch.sign,
+                                    }),
+                                });
+                                hoi_peak_count += 1;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -751,6 +955,7 @@ fn export_designspace_inner(
                 &glyph_order,
                 sparse_glyphs,
                 &export_glyphs,
+                &avar2_handled_trajs,
                 bake_hoi,
                 &ufo_dir,
             )?;
@@ -765,6 +970,7 @@ fn export_designspace_inner(
                 &default_loc,
                 &glyph_order,
                 &export_glyphs,
+                &avar2_handled_trajs,
                 &ps_names,
                 &skip_export,
                 &merged_kerning,
@@ -820,6 +1026,230 @@ fn export_designspace_inner(
             .map(|(_, filename, location, _)| ExportedSource { filename, location })
             .collect(),
     })
+}
+
+struct CircularArcAnalysis {
+    max_abs_sweep: f64,
+    /// Present when every targeted point across all orthogonal slices shares the same signed sweep
+    /// angle and constant radius around `center` (eligible for exact 2-axis trigonometric lowering).
+    uniform_trig_sweep: Option<f64>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn analyze_circular_arc(
+    glyph: &Glyph,
+    axes: Option<&AxesDocument>,
+    default_loc: &CoordMap,
+    full_slices_snapshot: &[CoordMap],
+    traj: &crate::model::Trajectory,
+    a0: f64,
+    a1: f64,
+    center: [f64; 2],
+    cw: bool,
+    sweep_deg: Option<f64>,
+) -> Result<CircularArcAnalysis, String> {
+    let ax_default = axes
+        .and_then(|a| a.axis(&traj.axis))
+        .map_or(a0, |a| a.default);
+    let mut check_slices: Vec<CoordMap> = vec![default_loc.clone()];
+    for loc in full_slices_snapshot {
+        let mut s = fill_defaults(axes, loc);
+        s.insert(traj.axis.clone(), ax_default);
+        if !check_slices.iter().any(|x| coord_key(x) == coord_key(&s)) {
+            check_slices.push(s);
+        }
+    }
+    let mut max_abs_sweep = sweep_deg.map_or(0.0_f64, |d| d.abs().to_radians());
+    let mut ref_sweep: Option<f64> = sweep_deg.map(|d| {
+        let mag = d.abs().to_radians();
+        if cw { -mag } else { mag }
+    });
+    let mut uniform_ok = true;
+
+    let mut check_pair = |p0: [f64; 2], p1: [f64; 2]| {
+        let sw = circular_arc_sweep(p0, p1, center, cw, sweep_deg);
+        max_abs_sweep = max_abs_sweep.max(sw.abs());
+        match ref_sweep {
+            Some(rs) => {
+                if (sw - rs).abs() > 1e-3 {
+                    uniform_ok = false;
+                }
+            }
+            None => ref_sweep = Some(sw),
+        }
+        // Verify constant radius (rigid rotation: rotating r0 by sw lands on r1).
+        let r0 = [p0[0] - center[0], p0[1] - center[1]];
+        let r1 = [p1[0] - center[0], p1[1] - center[1]];
+        let (sin_s, cos_s) = sw.sin_cos();
+        let rx = cos_s * r0[0] - sin_s * r0[1];
+        let ry = sin_s * r0[0] + cos_s * r0[1];
+        if (rx - r1[0]).hypot(ry - r1[1]) > 0.25 {
+            uniform_ok = false;
+        }
+    };
+
+    for orth in &check_slices {
+        let mut loc0 = orth.clone();
+        loc0.insert(traj.axis.clone(), a0);
+        let mut loc1 = orth.clone();
+        loc1.insert(traj.axis.clone(), a1);
+        let e0 = evaluate_glyph_at_effective(glyph, axes, &loc0, false)?;
+        let e1 = evaluate_glyph_at_effective(glyph, axes, &loc1, false)?;
+        for contour in &glyph.origin.contours {
+            let (Some(r0), Some(r1)) = (
+                e0.contour_rows.get(&contour.id),
+                e1.contour_rows.get(&contour.id),
+            ) else {
+                continue;
+            };
+            for seg in &contour.segments {
+                let Some(k) = seg.sample_key() else {
+                    continue;
+                };
+                let addr = format!("{}.{k}", contour.id);
+                if !traj.targets.iter().any(|pat| {
+                    pat.strip_suffix('*')
+                        .map_or(addr == *pat, |pref| addr.starts_with(pref))
+                }) {
+                    continue;
+                }
+                if let (Some(pts0), Some(pts1)) = (r0.get(k), r1.get(k)) {
+                    for (&p0, &p1) in pts0.iter().zip(pts1) {
+                        check_pair(p0, p1);
+                    }
+                }
+            }
+        }
+        let m0 = collect_target_positions(&glyph.origin.contours, &e0);
+        let m1 = collect_target_positions(&glyph.origin.contours, &e1);
+        for (addr, &p0) in &m0 {
+            if (addr.starts_with("anchor:") || addr.starts_with("component:"))
+                && traj.targets.iter().any(|pat| {
+                    pat.strip_suffix('*')
+                        .map_or(addr == pat, |pref| addr.starts_with(pref))
+                })
+                && let Some(&p1) = m1.get(addr)
+            {
+                check_pair(p0, p1);
+            }
+        }
+    }
+
+    Ok(CircularArcAnalysis {
+        max_abs_sweep,
+        uniform_trig_sweep: if uniform_ok { ref_sweep } else { None },
+    })
+}
+
+fn tent_at_default(t: f64, t_def: Option<f64>) -> f64 {
+    match t_def {
+        Some(td) if td > 1e-9 && td < 1.0 - 1e-9 => {
+            if t <= td {
+                (t / td).clamp(0.0, 1.0)
+            } else {
+                ((1.0 - t) / (1.0 - td)).clamp(0.0, 1.0)
+            }
+        }
+        _ => 0.0,
+    }
+}
+
+fn build_basis_channel(
+    component: u8,
+    num_steps: usize,
+    t_def: Option<f64>,
+    raw_fn: impl Fn(f64) -> f64,
+) -> Option<BasisChannel> {
+    let f_def = t_def.map(&raw_fn).unwrap_or(0.0);
+    let eval_res = |t: f64| raw_fn(t) - tent_at_default(t, t_def) * f_def;
+
+    // Sample densely on [0, 1] to find exact bounds so no stop overflows [-100, 100].
+    let mut min_v = 0.0_f64;
+    let mut max_v = 0.0_f64;
+    const PROBE_STEPS: usize = 1024;
+    for k in 0..=PROBE_STEPS {
+        let t = k as f64 / PROBE_STEPS as f64;
+        let v = eval_res(t);
+        min_v = min_v.min(v);
+        max_v = max_v.max(v);
+    }
+    let abs_max = min_v.abs().max(max_v.abs());
+    if abs_max < 1e-9 {
+        return None;
+    }
+
+    let (bipolar, sign, scale) = if min_v < -1e-6 * abs_max && max_v > 1e-6 * abs_max {
+        (true, 1.0, abs_max)
+    } else if max_v >= 1e-6 * abs_max {
+        (false, 1.0, max_v)
+    } else {
+        (false, -1.0, -min_v)
+    };
+
+    let mut t_samples: Vec<f64> = (0..=num_steps)
+        .map(|k| k as f64 / num_steps as f64)
+        .collect();
+    if let Some(td) = t_def {
+        t_samples.push(td);
+    }
+    t_samples.sort_by(f64::total_cmp);
+    t_samples.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+
+    let lo_clamp = if bipolar { -100.0 } else { 0.0 };
+    let stops = t_samples
+        .into_iter()
+        .map(|t| {
+            let v = eval_res(t);
+            let h = ((sign * v / scale) * 100.0).clamp(lo_clamp, 100.0);
+            let h_clean = if h.abs() < 1e-6 { 0.0 } else { h };
+            (t, h_clean)
+        })
+        .collect();
+
+    Some(BasisChannel {
+        component,
+        scale,
+        sign,
+        bipolar,
+        stops,
+    })
+}
+
+fn filter_avar2_trajectories_for_loc(
+    glyph: &Glyph,
+    axes: Option<&AxesDocument>,
+    user_loc: &CoordMap,
+    handled_ids: Option<&BTreeSet<String>>,
+) -> Option<Glyph> {
+    let ids = handled_ids?;
+    if ids.is_empty() {
+        return None;
+    }
+    let needs_strip = glyph.trajectories.iter().any(|t| {
+        if !ids.contains(&t.id) {
+            return false;
+        }
+        let ax_def = axes
+            .and_then(|a| a.axis(&t.axis))
+            .map_or(0.0, |a| a.default);
+        let u = user_loc.get(&t.axis).copied().unwrap_or(ax_def);
+        (u - ax_def).abs() > 1e-4
+    });
+    if !needs_strip {
+        return None;
+    }
+    let mut filtered = glyph.clone();
+    filtered.trajectories.retain(|t| {
+        if !ids.contains(&t.id) {
+            return true;
+        }
+        let ax_def = axes
+            .and_then(|a| a.axis(&t.axis))
+            .map_or(0.0, |a| a.default);
+        let u = user_loc.get(&t.axis).copied().unwrap_or(ax_def);
+        (u - ax_def).abs() <= 1e-4
+    });
+    Some(filtered)
 }
 
 fn timing_key(timing: &TrajectoryTiming) -> String {
@@ -1161,6 +1591,7 @@ fn write_sparse_master_ufo(
     glyph_order: &[String],
     sparse_glyphs: &BTreeSet<String>,
     glyphs: &BTreeMap<String, Glyph>,
+    avar2_handled_trajs: &BTreeMap<String, BTreeSet<String>>,
     bake_hoi: bool,
     ufo_dir: &Path,
 ) -> Result<(), String> {
@@ -1208,8 +1639,15 @@ fn write_sparse_master_ufo(
         let Some(glyph) = glyphs.get(gname) else {
             continue;
         };
-        let eval = if has_authored_avar2 {
-            evaluate_glyph_at_effective(glyph, active_axes, user_loc, bake_hoi)?
+        let filtered_opt = filter_avar2_trajectories_for_loc(
+            glyph,
+            active_axes,
+            user_loc,
+            avar2_handled_trajs.get(gname),
+        );
+        let eval_glyph = filtered_opt.as_ref().unwrap_or(glyph);
+        let eval = if has_authored_avar2 || filtered_opt.is_some() {
+            evaluate_glyph_at_effective(eval_glyph, active_axes, user_loc, bake_hoi)?
         } else {
             evaluate_glyph_with_options(&eval_doc, None, gname, user_loc, bake_hoi)?
         };
@@ -1235,10 +1673,11 @@ fn write_master_ufo(
     style_info: &StyleInfo,
     style_label: &str,
     user_loc: &CoordMap,
-    poly_override: Option<&PolyMasterOverride>,
+    poly_override: Option<&HoiMasterOverride>,
     default_loc: &CoordMap,
     glyph_order: &[String],
     glyphs: &BTreeMap<String, Glyph>,
+    avar2_handled_trajs: &BTreeMap<String, BTreeSet<String>>,
     ps_names: &BTreeMap<String, String>,
     skip_export: &[String],
     kerning: &KerningTable,
@@ -1334,15 +1773,25 @@ fn write_master_ufo(
             continue;
         };
         let eval = if let Some(poly) = poly_override {
-            evaluate_polynomial_master(&eval_doc, gname, glyph, default_loc, poly)?
-        } else if doc.axes.as_ref().is_some_and(|a| !a.avar2.is_empty())
-            || active_axes.is_some_and(|a| !a.avar2.is_empty())
-        {
-            // H1 fix: when DesignSpace exports `<mappings>` for authored `avar2`, masters live in
-            // already-mapped post-coupling designspace so evaluate directly without re-applying avar2.
-            evaluate_glyph_at_effective(glyph, active_axes, user_loc, bake_hoi)?
+            evaluate_hoi_override_master(&eval_doc, gname, glyph, default_loc, poly)?
         } else {
-            evaluate_glyph_with_options(&eval_doc, None, gname, user_loc, bake_hoi)?
+            let filtered_opt = filter_avar2_trajectories_for_loc(
+                glyph,
+                active_axes,
+                user_loc,
+                avar2_handled_trajs.get(gname),
+            );
+            let eval_glyph = filtered_opt.as_ref().unwrap_or(glyph);
+            if doc.axes.as_ref().is_some_and(|a| !a.avar2.is_empty())
+                || active_axes.is_some_and(|a| !a.avar2.is_empty())
+                || filtered_opt.is_some()
+            {
+                // H1 fix: when DesignSpace exports `<mappings>` for authored `avar2`, masters live in
+                // already-mapped post-coupling designspace so evaluate directly without re-applying avar2.
+                evaluate_glyph_at_effective(eval_glyph, active_axes, user_loc, bake_hoi)?
+            } else {
+                evaluate_glyph_with_options(&eval_doc, None, gname, user_loc, bake_hoi)?
+            }
         };
         let fname = unique_glif_filename(gname, &mut used_filenames);
         let glif_xml = render_glif(gname, glyph, &eval);
@@ -1359,39 +1808,32 @@ fn write_master_ufo(
     Ok(())
 }
 
-/// Evaluate one of the 3 polynomial hidden-axis masters (`stage 1, 2, or 3`) for `avar2_polynomial`
-/// at an orthogonal slice `poly.orth_loc`:
-///   stage 1 (`H1=1`):             `Base(orth) + 3*dc1`
-///   stage 2 (`H1=1, H2=1`):       `Base(orth) + 3*dc2 - 3*dc1`
-///   stage 3 (`H1=1, H2=1, H3=1`): `Base(orth)` (gives OpenType `gvar` delta3 = `3*dc1 - 3*dc2`).
-fn evaluate_polynomial_master(
+/// Evaluate one hidden-axis HOI master override (`avar2_polynomial` monomial or `avar2_basis`
+/// Bernstein / trigonometric basis) at an orthogonal slice `orth_loc`.
+fn evaluate_hoi_override_master(
     eval_doc: &Document,
     gname: &str,
     glyph: &Glyph,
     _default_loc: &CoordMap,
-    poly: &PolyMasterOverride,
+    override_spec: &HoiMasterOverride,
 ) -> Result<EvaluatedGlyph, String> {
-    let mut base =
-        evaluate_glyph_at_effective(glyph, eval_doc.axes.as_ref(), &poly.orth_loc, true)?;
     let _ = gname;
-    if poly.stage == 3 || glyph.trajectories.is_empty() {
+    let orth_loc = match override_spec {
+        HoiMasterOverride::Monomial { orth_loc, .. }
+        | HoiMasterOverride::Basis { orth_loc, .. } => orth_loc,
+    };
+    let mut base = evaluate_glyph_at_effective(glyph, eval_doc.axes.as_ref(), orth_loc, true)?;
+    if glyph.trajectories.is_empty() {
         return Ok(base);
     }
+    if matches!(override_spec, HoiMasterOverride::Monomial { stage: 3, .. }) {
+        return Ok(base);
+    }
+
     let axes = eval_doc.axes.as_ref();
-    let coeff = |dc1_in: [f64; 2], dc2_in: [f64; 2], s_perp: f64| -> [f64; 2] {
-        let (dc1, dc2) = if poly.reversed {
-            (dc2_in, dc1_in)
-        } else {
-            (dc1_in, dc2_in)
-        };
-        match poly.stage {
-            1 => [3.0 * dc1[0] * s_perp, 3.0 * dc1[1] * s_perp],
-            2 => [
-                (3.0 * dc2[0] - 3.0 * dc1[0]) * s_perp,
-                (3.0 * dc2[1] - 3.0 * dc1[1]) * s_perp,
-            ],
-            _ => [0.0, 0.0],
-        }
+    let target_span_key = match override_spec {
+        HoiMasterOverride::Monomial { span_key, .. }
+        | HoiMasterOverride::Basis { span_key, .. } => span_key,
     };
 
     for traj in &glyph.trajectories {
@@ -1402,35 +1844,163 @@ fn evaluate_polynomial_master(
         let l1 = traj.span[1].resolve(axes)?;
         let a0 = l0.get(&traj.axis).copied().unwrap_or(0.0);
         let a1 = l1.get(&traj.axis).copied().unwrap_or(1.0);
-        let key = (
-            traj.axis.clone(),
-            (a0 * 1000.0).round() as i64,
-            (a1 * 1000.0).round() as i64,
-            timing_key(&traj.timing),
-        );
-        if key != poly.span_key {
+        let a0_m = (a0 * 1000.0).round() as i64;
+        let a1_m = (a1 * 1000.0).round() as i64;
+        let tkey = timing_key(&traj.timing);
+
+        // Quick pre-filter on `(axis, a0, a1, timing)` before evaluating endpoints.
+        if traj.axis != target_span_key.0
+            || a0_m != target_span_key.1
+            || a1_m != target_span_key.2
+            || tkey != target_span_key.3
+        {
             continue;
         }
 
-        // Evaluate orthogonal support attenuation S_perp at `poly.orth_loc`.
+        // Evaluate orthogonal support attenuation S_perp at `orth_loc`.
         let mut s_perp = 1.0;
         for (orth_axis, &[min, peak, max]) in &traj.support {
-            let val = poly.orth_loc.get(orth_axis).copied().unwrap_or(peak);
+            let val = orth_loc.get(orth_axis).copied().unwrap_or(peak);
             s_perp *= tent_scalar(min, peak, max, val);
         }
         if s_perp.abs() < 1e-9 {
             continue;
         }
 
-        let mut loc0 = poly.orth_loc.clone();
+        let mut loc0 = orth_loc.clone();
         loc0.insert(traj.axis.clone(), a0);
-        let mut loc1 = poly.orth_loc.clone();
+        let mut loc1 = orth_loc.clone();
         loc1.insert(traj.axis.clone(), a1);
         let e0 = evaluate_glyph_at_effective(glyph, axes, &loc0, false)?;
         let e1 = evaluate_glyph_at_effective(glyph, axes, &loc1, false)?;
 
         let p0_nodes = collect_target_positions(&glyph.origin.contours, &e0);
         let p1_nodes = collect_target_positions(&glyph.origin.contours, &e1);
+
+        // Branch 1: Trigonometric circular-arc basis (`is_trig == true`).
+        if let HoiMasterOverride::Basis {
+            is_trig: true,
+            component,
+            factor,
+            ..
+        } = override_spec
+        {
+            let TrajectoryCurve::CircularArc {
+                center,
+                direction,
+                sweep_deg,
+            } = &traj.curve
+            else {
+                continue;
+            };
+            let Some(want_sweep_mdeg) = target_span_key.4 else {
+                continue;
+            };
+            let cw = direction == "cw";
+            let trig_delta = |p0: [f64; 2], p1: [f64; 2]| -> Option<[f64; 2]> {
+                let sw = circular_arc_sweep(p0, p1, *center, cw, *sweep_deg);
+                let sw_mdeg = (sw.to_degrees() * 1000.0).round() as i64;
+                if (sw_mdeg - want_sweep_mdeg).abs() > 100 {
+                    return None;
+                }
+                let r0 = [p0[0] - center[0], p0[1] - center[1]];
+                let v = if *component == 0 { r0 } else { [-r0[1], r0[0]] };
+                Some([factor * s_perp * v[0], factor * s_perp * v[1]])
+            };
+            for contour in &glyph.origin.contours {
+                let (Some(cur_rows), Some(r0), Some(r1)) = (
+                    base.contour_rows.get_mut(&contour.id),
+                    e0.contour_rows.get(&contour.id),
+                    e1.contour_rows.get(&contour.id),
+                ) else {
+                    continue;
+                };
+                for seg in &contour.segments {
+                    let Some(key) = seg.sample_key() else {
+                        continue;
+                    };
+                    let addr = format!("{}.{key}", contour.id);
+                    if !traj.targets.iter().any(|pat| {
+                        pat.strip_suffix('*')
+                            .map_or(addr == *pat, |pref| addr.starts_with(pref))
+                    }) {
+                        continue;
+                    }
+                    if let (Some(pts_cur), Some(pts0), Some(pts1)) =
+                        (cur_rows.get_mut(key), r0.get(key), r1.get(key))
+                    {
+                        for ((cur, &p0), &p1) in pts_cur.iter_mut().zip(pts0).zip(pts1) {
+                            if let Some(delta) = trig_delta(p0, p1) {
+                                cur[0] += delta[0];
+                                cur[1] += delta[1];
+                            }
+                        }
+                    }
+                }
+            }
+            for (aname, pos) in &mut base.anchors {
+                let addr = format!("anchor:{aname}");
+                if traj.targets.iter().any(|pat| {
+                    pat.strip_suffix('*')
+                        .map_or(addr == *pat, |pref| addr.starts_with(pref))
+                }) && let (Some(&p0), Some(&p1)) = (p0_nodes.get(&addr), p1_nodes.get(&addr))
+                    && let Some(delta) = trig_delta(p0, p1)
+                {
+                    pos[0] += delta[0];
+                    pos[1] += delta[1];
+                }
+            }
+            for comp in &mut base.components {
+                let addr = format!("component:{}", comp.id);
+                if traj.targets.iter().any(|pat| {
+                    pat.strip_suffix('*')
+                        .map_or(addr == *pat, |pref| addr.starts_with(pref))
+                }) && let (Some(&p0), Some(&p1)) = (p0_nodes.get(&addr), p1_nodes.get(&addr))
+                    && let Some(delta) = trig_delta(p0, p1)
+                {
+                    comp.translate[0] += delta[0];
+                    comp.translate[1] += delta[1];
+                    if let Some(m) = comp.affine.as_mut() {
+                        m[4] += delta[0];
+                        m[5] += delta[1];
+                    }
+                }
+            }
+            continue;
+        }
+
+        // Branch 2: Monomial or Bernstein cubic/quadratic/<=90deg-arc basis (`target_span_key.4.is_none()`).
+        if target_span_key.4.is_some() {
+            continue;
+        }
+
+        let coeff = |dc1_in: [f64; 2], dc2_in: [f64; 2], s_p: f64| -> [f64; 2] {
+            match override_spec {
+                HoiMasterOverride::Monomial {
+                    reversed, stage, ..
+                } => {
+                    let (dc1, dc2) = if *reversed {
+                        (dc2_in, dc1_in)
+                    } else {
+                        (dc1_in, dc2_in)
+                    };
+                    match stage {
+                        1 => [3.0 * dc1[0] * s_p, 3.0 * dc1[1] * s_p],
+                        2 => [
+                            (3.0 * dc2[0] - 3.0 * dc1[0]) * s_p,
+                            (3.0 * dc2[1] - 3.0 * dc1[1]) * s_p,
+                        ],
+                        _ => [0.0, 0.0],
+                    }
+                }
+                HoiMasterOverride::Basis {
+                    component, factor, ..
+                } => {
+                    let v = if *component == 0 { dc1_in } else { dc2_in };
+                    [factor * s_p * v[0], factor * s_p * v[1]]
+                }
+            }
+        };
 
         match &traj.curve {
             TrajectoryCurve::QuadraticBezier { controls } => {
@@ -1447,17 +2017,7 @@ fn evaluate_polynomial_master(
                         };
                         let (mut c1, mut c2) = quad_to_cubic_controls(p0, qw, p1);
                         enforce_trajectory_joins(
-                            glyph,
-                            axes,
-                            &poly.orth_loc,
-                            traj,
-                            &target,
-                            a0,
-                            a1,
-                            p0,
-                            p1,
-                            &mut c1,
-                            &mut c2,
+                            glyph, axes, orth_loc, traj, &target, a0, a1, p0, p1, &mut c1, &mut c2,
                         );
                         let (dc1, dc2) = nonlinear_deviations(p0, c1, c2, p1);
                         let delta = coeff(dc1, dc2, s_perp);
@@ -1481,17 +2041,7 @@ fn evaluate_polynomial_master(
                             ),
                         };
                         enforce_trajectory_joins(
-                            glyph,
-                            axes,
-                            &poly.orth_loc,
-                            traj,
-                            &target,
-                            a0,
-                            a1,
-                            p0,
-                            p1,
-                            &mut c1,
-                            &mut c2,
+                            glyph, axes, orth_loc, traj, &target, a0, a1, p0, p1, &mut c1, &mut c2,
                         );
                         let (dc1, dc2) = nonlinear_deviations(p0, c1, c2, p1);
                         let delta = coeff(dc1, dc2, s_perp);
@@ -1530,11 +2080,7 @@ fn evaluate_polynomial_master(
                             for ((cur, &p0), &p1) in pts_cur.iter_mut().zip(pts0).zip(pts1) {
                                 let sweep = circular_arc_sweep(p0, p1, *center, cw, *sweep_deg);
                                 if sweep.abs() > std::f64::consts::FRAC_PI_2 + 1e-4 {
-                                    return Err(format!(
-                                        "circular_arc trajectory {:?} on {addr} sweep {:.2} deg exceeds 90 deg polynomial limit",
-                                        traj.id,
-                                        sweep.to_degrees()
-                                    ));
+                                    continue;
                                 }
                                 let (c1, c2, _) =
                                     circular_arc_to_cubic(p0, p1, *center, cw, *sweep_deg);
@@ -1555,10 +2101,7 @@ fn evaluate_polynomial_master(
                     {
                         let sweep = circular_arc_sweep(p0, p1, *center, cw, *sweep_deg);
                         if sweep.abs() > std::f64::consts::FRAC_PI_2 + 1e-4 {
-                            return Err(format!(
-                                "circular_arc trajectory {:?} on {addr} exceeds 90 deg polynomial limit",
-                                traj.id
-                            ));
+                            continue;
                         }
                         let (c1, c2, _) = circular_arc_to_cubic(p0, p1, *center, cw, *sweep_deg);
                         let (dc1, dc2) = nonlinear_deviations(p0, c1, c2, p1);
@@ -1576,10 +2119,7 @@ fn evaluate_polynomial_master(
                     {
                         let sweep = circular_arc_sweep(p0, p1, *center, cw, *sweep_deg);
                         if sweep.abs() > std::f64::consts::FRAC_PI_2 + 1e-4 {
-                            return Err(format!(
-                                "circular_arc trajectory {:?} on {addr} exceeds 90 deg polynomial limit",
-                                traj.id
-                            ));
+                            continue;
                         }
                         let (c1, c2, _) = circular_arc_to_cubic(p0, p1, *center, cw, *sweep_deg);
                         let (dc1, dc2) = nonlinear_deviations(p0, c1, c2, p1);
@@ -1894,64 +2434,148 @@ fn render_designspace(
                 }
                 out.push_str("        </output>\n      </mapping>\n");
             }
-            // 2. Polynomial HOI companion-axis avar2 mappings: user axis -> (H1=s, H2=s, H3=s).
-            //    When `span.reversed` (negative side of `default`, e.g. Thin 100..Regular 400),
-            //    H ramps `0` at `a1` (toward default) to `100` at `a0` (toward min), keeping default = 0.
+            // 2. HOI companion-axis avar2 mappings (Monomial, Bernstein, or Trigonometric).
+            //    Merge by exact design-space input coordinate so shared span endpoints or overlapping
+            //    spans never emit duplicate `<input>` blocks into DesignSpace 5.1 `<mappings>`.
+            type HoiMappingRow = (Vec<(String, f64)>, BTreeMap<String, f64>);
+            let mut hoi_mappings: Vec<HoiMappingRow> = Vec::new();
+            let mut hoi_input_index: BTreeMap<Vec<(String, i64)>, usize> = BTreeMap::new();
+            let mut push_hoi_mapping =
+                |src_ax_name: &str, d_in: f64, outputs: Vec<(String, f64)>| {
+                    let key = vec![(src_ax_name.to_owned(), (d_in * 10_000.0).round() as i64)];
+                    if let Some(&idx) = hoi_input_index.get(&key) {
+                        for (hname, hval) in outputs {
+                            hoi_mappings[idx].1.insert(hname, hval);
+                        }
+                    } else {
+                        let idx = hoi_mappings.len();
+                        hoi_input_index.insert(key, idx);
+                        let mut out_map = BTreeMap::new();
+                        for (hname, hval) in outputs {
+                            out_map.insert(hname, hval);
+                        }
+                        hoi_mappings.push((vec![(src_ax_name.to_owned(), d_in)], out_map));
+                    }
+                };
+
             for span in avar2_spans {
                 let Some(src_ax) = axes.axis(&span.axis_tag) else {
                     continue;
                 };
-                let is_linear_timing = matches!(&span.timing, TrajectoryTiming::Linear)
-                    || matches!(&span.timing, TrajectoryTiming::Preset(p) if p == "linear");
-                let mut stops: Vec<(f64, f64)> = Vec::new();
-                if span.reversed {
-                    if (span.a1 - src_ax.default).abs() > 1e-4 {
-                        stops.push((span.a1, 0.0));
-                    }
-                    if !is_linear_timing {
-                        for k in (1..8).rev() {
-                            let t = k as f64 / 8.0;
-                            let u = span.a0 + t * (span.a1 - span.a0);
-                            stops.push((u, (1.0 - span.timing.progress(t)) * 100.0));
+                match &span.kind {
+                    Avar2SpanKind::Monomial { reversed, .. } => {
+                        let is_linear_timing = matches!(&span.timing, TrajectoryTiming::Linear)
+                            || matches!(&span.timing, TrajectoryTiming::Preset(p) if p == "linear");
+                        let mut stops: Vec<(f64, f64)> = Vec::new();
+                        if *reversed {
+                            if (span.a1 - src_ax.default).abs() > 1e-4 {
+                                stops.push((span.a1, 0.0));
+                            }
+                            if !is_linear_timing {
+                                for k in (1..8).rev() {
+                                    let t = k as f64 / 8.0;
+                                    let u = span.a0 + t * (span.a1 - span.a0);
+                                    stops.push((u, (1.0 - span.timing.progress(t)) * 100.0));
+                                }
+                            }
+                            stops.push((span.a0, 100.0));
+                            if (span.a0 - src_ax.min).abs() > 1e-4 {
+                                stops.push((src_ax.min, 100.0));
+                            }
+                        } else {
+                            if (span.a0 - src_ax.default).abs() > 1e-4 {
+                                stops.push((span.a0, 0.0));
+                            }
+                            if !is_linear_timing {
+                                for k in 1..8 {
+                                    let t = k as f64 / 8.0;
+                                    let u = span.a0 + t * (span.a1 - span.a0);
+                                    stops.push((u, span.timing.progress(t) * 100.0));
+                                }
+                            }
+                            stops.push((span.a1, 100.0));
+                            if (span.a1 - src_ax.max).abs() > 1e-4 {
+                                stops.push((src_ax.max, 100.0));
+                            }
+                        }
+                        for (u_val, h_val) in stops {
+                            let d_val = src_ax.user_to_design(u_val);
+                            let outs: Vec<(String, f64)> = span
+                                .hidden_names
+                                .iter()
+                                .map(|n| (n.clone(), h_val))
+                                .collect();
+                            push_hoi_mapping(&src_ax.name, d_val, outs);
                         }
                     }
-                    stops.push((span.a0, 100.0));
-                    if (span.a0 - src_ax.min).abs() > 1e-4 {
-                        stops.push((src_ax.min, 100.0));
-                    }
-                } else {
-                    if (span.a0 - src_ax.default).abs() > 1e-4 {
-                        stops.push((span.a0, 0.0));
-                    }
-                    if !is_linear_timing {
-                        for k in 1..8 {
-                            let t = k as f64 / 8.0;
-                            let u = span.a0 + t * (span.a1 - span.a0);
-                            stops.push((u, span.timing.progress(t) * 100.0));
+                    Avar2SpanKind::Bernstein { channels, .. }
+                    | Avar2SpanKind::TrigArc { channels, .. } => {
+                        if channels.is_empty() {
+                            continue;
                         }
-                    }
-                    stops.push((span.a1, 100.0));
-                    if (span.a1 - src_ax.max).abs() > 1e-4 {
-                        stops.push((src_ax.max, 100.0));
+                        let n0 = src_ax.normalize(span.a0);
+                        let n1 = src_ax.normalize(span.a1);
+                        let d_min = src_ax.user_to_design(src_ax.min);
+                        let d_def = src_ax.user_to_design(src_ax.default);
+                        let d_max = src_ax.user_to_design(src_ax.max);
+                        let norm_to_design = |n: f64| -> f64 {
+                            if n < 0.0 {
+                                d_def + n.clamp(-1.0, 0.0) * (d_def - d_min)
+                            } else {
+                                d_def + n.clamp(0.0, 1.0) * (d_max - d_def)
+                            }
+                        };
+                        let num_stops = channels[0].stops.len();
+                        for stop_idx in 0..num_stops {
+                            let t = channels[0].stops[stop_idx].0;
+                            let n_t = n0 + t * (n1 - n0);
+                            // Omit exact default origin (OpenType avar2 maps origin -> 0 implicitly).
+                            if n_t.abs() < 1e-6 {
+                                continue;
+                            }
+                            let d_t = norm_to_design(n_t);
+                            let outs: Vec<(String, f64)> = channels
+                                .iter()
+                                .zip(&span.hidden_names)
+                                .map(|(ch, hname)| (hname.clone(), ch.stops[stop_idx].1))
+                                .collect();
+                            push_hoi_mapping(&src_ax.name, d_t, outs);
+                        }
+                        // Clamp hidden axes to 0 at axis extremes when the span does not reach them.
+                        let (n_lo, n_hi) = if n0 <= n1 { (n0, n1) } else { (n1, n0) };
+                        let zero_outs: Vec<(String, f64)> = span
+                            .hidden_names
+                            .iter()
+                            .map(|hname| (hname.clone(), 0.0))
+                            .collect();
+                        if n_lo > -1.0 + 1e-4 && (d_min - d_def).abs() > 1e-4 {
+                            push_hoi_mapping(&src_ax.name, d_min, zero_outs.clone());
+                        }
+                        if n_hi < 1.0 - 1e-4 && (d_max - d_def).abs() > 1e-4 {
+                            push_hoi_mapping(&src_ax.name, d_max, zero_outs);
+                        }
                     }
                 }
-                for (u_val, h_val) in stops {
-                    out.push_str("      <mapping>\n        <input>\n");
+            }
+
+            for (inputs, outputs) in hoi_mappings {
+                out.push_str("      <mapping>\n        <input>\n");
+                for (ax_name, d_val) in &inputs {
                     out.push_str(&format!(
                         "          <dimension name=\"{}\" xvalue=\"{}\"/>\n",
-                        xml_esc(&src_ax.name),
-                        fmt_num(src_ax.user_to_design(u_val))
+                        xml_esc(ax_name),
+                        fmt_num(*d_val)
                     ));
-                    out.push_str("        </input>\n        <output>\n");
-                    for hname in &span.hidden_names {
-                        out.push_str(&format!(
-                            "          <dimension name=\"{}\" xvalue=\"{}\"/>\n",
-                            xml_esc(hname),
-                            fmt_num(h_val)
-                        ));
-                    }
-                    out.push_str("        </output>\n      </mapping>\n");
                 }
+                out.push_str("        </input>\n        <output>\n");
+                for (hname, h_val) in &outputs {
+                    out.push_str(&format!(
+                        "          <dimension name=\"{}\" xvalue=\"{}\"/>\n",
+                        xml_esc(hname),
+                        fmt_num(*h_val)
+                    ));
+                }
+                out.push_str("        </output>\n      </mapping>\n");
             }
             out.push_str("    </mappings>\n");
         }

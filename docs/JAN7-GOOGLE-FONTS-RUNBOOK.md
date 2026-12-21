@@ -30,7 +30,7 @@ cargo install --path /Users/eli/GH/repos/lilufo/crates/lilufo-cli --locked
 lilufo --version          # current v0.1 build
 fontc --version           # 2.0.1
 fontspector --version     # 1.9.3
-gftools-builder --version # 0.10.8
+python3 -c "import gftools; print(gftools.__version__)"      # 0.10.8
 hb-subset --version       # 15.1.0
 python3 -c "import fontTools; print(fontTools.__version__)"  # 4.68.0
 ```
@@ -64,9 +64,9 @@ python3 -c "import fontTools; print(fontTools.__version__)"  # 4.68.0
 
 1. **Inspect the package & Git diff (Minutes 5–8):**
    ```sh
-   find Inter.lilufo -type f | wc -l          # 52 files (vs 21,557 UFO / 3,019 .glyphspackage)
-   git diff --stat main..hotfix/u20c1         # 1 file changed, 186 insertions(+), 0 deletions(-)
-   git diff main..hotfix/u20c1 -- Inter.lilufo/glyphs/punct-symbols.json | head -n 45
+   find sources/Inter.lilufo -type f | wc -l          # 52 files (vs 21,557 UFO / 3,019 .glyphspackage)
+   git diff --stat main..hotfix/u20c1                 # 1 file changed, 186 insertions(+), 0 deletions(-)
+   git diff main..hotfix/u20c1 -- sources/Inter.lilufo/glyphs/punct-symbols.json | head -n 45
    ```
    - Point out: all 6 masters (`@thin`, `@display_thin`, `@regular`, `@display`, `@black`, `@display_black`) live in **one** readable hunk of `glyphs/punct-symbols.json`, with contour topology declared **once** in `origin` and only coordinate rows in `samples`.
    - Call out baseline parity before the hotfix: `Inter-orig.ttf` (UFO -> `fontc`, `828,576 B`) vs `Inter-v2.ttf` (`.lilufo` -> `fontc`, `828,440 B`) have **16 / 19 OpenType tables 100% bit-for-bit identical** (`glyf`, `gvar`, `hmtx`, `HVAR`, `cmap`, `GSUB`, `fvar`, `avar`, `STAT`, `OS/2`, `name`, `post`, `hhea`, `maxp`, `loca`, `MVAR`).
@@ -84,7 +84,7 @@ python3 -c "import fontTools; print(fontTools.__version__)"  # 4.68.0
      4. `compress` -> `fonttools ttLib.woff2 compress` (`333,556 B` via `gftools-builder`, `333,264 B` direct vs `333,840 B` `Inter-orig.woff2`; Ninja dependency-gated behind `verify` so `.woff2` is **never emitted** if verification fails).
    - Confirm bit-for-bit reproducibility:
      ```sh
-     shasum -a 256 fonts/variable/Inter[opsz,wght].ttf
+     shasum -a 256 'fonts/variable/Inter[opsz,wght].ttf'
      # 83b559e8d2048cb5ac3b21720fae03751cd6333a9cdf2928c6b446e7f6bc2d4a (828,796 B)
      # Matches direct `lilufo compile` across 19/19 OpenType tables!
      ```
@@ -92,11 +92,13 @@ python3 -c "import fontTools; print(fontTools.__version__)"  # 4.68.0
 3. **Run both fail-closed negative controls live (Minutes 13–17):**
    ```sh
    # Negative control A: drop --allow-added-codepoints -> exit 1
-   lilufo verify fonts/variable/Inter[opsz,wght].ttf --baseline proofs/production-baseline.json --tolerance 0
+   lilufo verify 'fonts/variable/Inter[opsz,wght].ttf' --baseline proofs/production-baseline.json --tolerance 0
    # FAIL (mismatches=1): [cmap_unexpected_addition] U+20C1: expected <absent>, got uni20C1
 
-   # Negative control B: +1u width drift on 'A' (1413 -> 1414) -> rebuild -> exit 1
+   # Negative control B: +1u width drift on 'A' (1413 -> 1414) -> clean build/ds & rebuild -> exit 1
+   python3 /tmp/jan7-demo/nudge_A.py && rm -rf sources/build/ds && gftools-builder sources/config.yaml
    # FAIL (mismatches=4): [advance_drift] @default:A: expected 1413, got 1414 + 3 [shaping_drift]
+   git checkout -- sources/Inter.lilufo && rm -rf sources/build/ds
    ```
 
 4. **Show `fontspector 1.9.3 --profile googlefonts` parity (Minutes 17–20):**
@@ -131,10 +133,10 @@ python3 -c "import fontTools; print(fontTools.__version__)"  # 4.68.0
    Show this directly in the terminal — Google Fonts CDN engineers will immediately care:
    ```sh
    # Trap: pinning ONLY visible axes leaves 6 hidden H* axes alive AND raw glyf 39u off (xMax 565 vs 526)!
-   hb-subset neo-avar2.ttf --unicodes=U+0061 --variations="wght=650,opsz=14" --output-file=/tmp/jan7-demo/trap.ttf
+   hb-subset /tmp/jan7-demo/neo-avar2.ttf --unicodes=U+0061 --variations="wght=650,opsz=14" --output-file=/tmp/jan7-demo/trap.ttf
 
-   # Fix: explicitly dropping hidden fvar axes (flags & 0x0001) evaluates avar2 -> exact static glyf (1,464 B, xMax 526, 0u error)!
-   hb-subset neo-avar2.ttf --unicodes=U+0061 --variations="wght=650,opsz=14,H001=drop,H002=drop,H003=drop,H004=drop,H005=drop,H006=drop" --output-file=/tmp/jan7-demo/fixed.ttf
+   # Fix: explicitly dropping hidden fvar axes (flags & 0x0001) evaluates avar2 -> exact static glyf (1,500 B, xMax 526, 0u error)!
+   hb-subset /tmp/jan7-demo/neo-avar2.ttf --unicodes=U+0061 --variations="wght=650,opsz=14,H001=drop,H002=drop,H003=drop,H011=drop,H012=drop,H013=drop" --output-file=/tmp/jan7-demo/fixed.ttf
    ```
    - **Takeaway:** This empirical finding directly validates `lilufo`'s `dual` compile mode (`avar2_polynomial` for variable web serving / hidden-axis-aware instancers; `sampled_gvar` for legacy DirectWrite, PDF, and naive static instancers).
    - Briefly mention the `v0.2` **2-axis Bernstein (`B1, B2`) & trigonometric (`cos θ - 1, sin θ`) `avar2` basis** upgrade: cuts hidden companion axes from `3 -> 2` per cubic span, unlocks default-crossing spans, and enables exact 2-master $360^\circ$ arcs inside `avar` v2.

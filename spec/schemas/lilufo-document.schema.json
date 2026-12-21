@@ -1416,6 +1416,11 @@
           "const": "avar2_polynomial"
         },
         {
+          "description": "Compact 2-axis Bernstein & 2-axis trigonometric `avar` v2 basis lowering (supports default-crossing spans & arbitrary-angle arcs).",
+          "type": "string",
+          "const": "avar2_basis"
+        },
+        {
           "description": "Emit both a compact `avar2` web `.woff2` and a universally compatible sampled `.ttf`.",
           "type": "string",
           "const": "dual"

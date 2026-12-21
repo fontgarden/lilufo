@@ -2180,4 +2180,310 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn avar2_basis_bernstein_default_crossing_and_trig_arcs() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+
+        // 1. Cubic Bernstein span allocates ONLY 2 hidden axes (H001, H002) and 2 rank-1 HOI masters.
+        let mut cubic_doc = sample_doc();
+        cubic_doc.glyphs.get_mut("o").unwrap().samples.truncate(1);
+        let crep = export_designspace_with_mode(
+            &cubic_doc,
+            None,
+            &tmp.path().join("basis_cubic"),
+            model::HoiCompileMode::Avar2Basis,
+        )
+        .expect("basis cubic");
+        assert_eq!(
+            crep.avar2_axis_count, 2,
+            "cubic Bernstein span must allocate 2 hidden axes, not 3"
+        );
+        assert_eq!(crep.hoi_peak_count, 2);
+        let cds = std::fs::read_to_string(&crep.designspace_path).expect("cubic ds");
+        assert!(cds.contains("tag=\"H001\"") && cds.contains("tag=\"H002\""));
+        assert!(!cds.contains("tag=\"H003\""));
+
+        // 2. Quadratic-only Bernstein span allocates ONLY 1 hidden axis (H001) and 1 rank-1 HOI master.
+        let mut quad_doc = sample_doc();
+        quad_doc.glyphs.get_mut("o").unwrap().samples.truncate(1);
+        quad_doc.glyphs.get_mut("o").unwrap().trajectories = vec![Trajectory {
+            id: "quad_bowl".into(),
+            axis: "wght".into(),
+            span: [
+                LocationSpec::Bookmark("@regular".into()),
+                LocationSpec::Bookmark("@bold".into()),
+            ],
+            support: BTreeMap::new(),
+            targets: vec![],
+            frame: TrajectoryFrame::Chord,
+            handle_policy: HandlePolicy::FollowNode,
+            curve: TrajectoryCurve::QuadraticBezier {
+                controls: BTreeMap::from([("outer.right".into(), [0.5, 24.0])]),
+            },
+            timing: TrajectoryTiming::Linear,
+            join_lower: None,
+            join_upper: None,
+            suspended: None,
+        }];
+        let qrep = export_designspace_with_mode(
+            &quad_doc,
+            None,
+            &tmp.path().join("basis_quad"),
+            model::HoiCompileMode::Avar2Basis,
+        )
+        .expect("basis quad");
+        assert_eq!(
+            qrep.avar2_axis_count, 1,
+            "quadratic-only Bernstein span must allocate 1 hidden axis"
+        );
+        assert_eq!(qrep.hoi_peak_count, 1);
+        let qds = std::fs::read_to_string(&qrep.designspace_path).expect("quad ds");
+        assert!(qds.contains("tag=\"H001\"") && !qds.contains("tag=\"H002\""));
+
+        // 3. Default-crossing cubic span (wght 100..900 crossing default=400) compiles cleanly
+        //    in Avar2Basis with 2 bipolar hidden axes and exact zero endpoints.
+        let mut cross_doc = sample_doc();
+        {
+            let axes = cross_doc.axes.as_mut().unwrap();
+            axes.axes[0].min = 100.0;
+            axes.axes[0].default = 400.0;
+            axes.axes[0].max = 900.0;
+            axes.bookmarks.insert(
+                "thin".into(),
+                Bookmark {
+                    at: BTreeMap::from([("wght".into(), 100.0), ("opsz".into(), 14.0)]),
+                    coverage: BookmarkCoverage::Full,
+                },
+            );
+            axes.bookmarks.insert(
+                "black".into(),
+                Bookmark {
+                    at: BTreeMap::from([("wght".into(), 900.0), ("opsz".into(), 14.0)]),
+                    coverage: BookmarkCoverage::Full,
+                },
+            );
+            let g = cross_doc.glyphs.get_mut("o").unwrap();
+            g.samples.truncate(1);
+            g.samples[0].id = "black".into();
+            g.samples[0].at = LocationSpec::Bookmark("@black".into());
+            let mut thin = g.samples[0].clone();
+            thin.id = "thin".into();
+            thin.at = LocationSpec::Bookmark("@thin".into());
+            thin.width = Some(540.0);
+            g.samples.push(thin);
+            g.trajectories = vec![Trajectory {
+                id: "cross_default_cubic".into(),
+                axis: "wght".into(),
+                span: [
+                    LocationSpec::Bookmark("@thin".into()),
+                    LocationSpec::Bookmark("@black".into()),
+                ],
+                support: BTreeMap::new(),
+                targets: vec![],
+                frame: TrajectoryFrame::Chord,
+                handle_policy: HandlePolicy::FollowNode,
+                curve: TrajectoryCurve::CubicBezier {
+                    controls: BTreeMap::from([(
+                        "outer.right".into(),
+                        [[0.33, 28.0], [0.67, 14.0]],
+                    )]),
+                },
+                timing: TrajectoryTiming::Linear,
+                join_lower: None,
+                join_upper: None,
+                suspended: None,
+            }];
+        }
+        let xrep = export_designspace_with_mode(
+            &cross_doc,
+            None,
+            &tmp.path().join("basis_cross"),
+            model::HoiCompileMode::Avar2Basis,
+        )
+        .expect("basis default-crossing");
+        assert_eq!(xrep.avar2_axis_count, 2);
+        let xds = std::fs::read_to_string(&xrep.designspace_path).expect("cross ds");
+        assert!(
+            xds.contains("minimum=\"-100\" default=\"0\" maximum=\"100\""),
+            "default-crossing residual basis axes must be bipolar [-100, 0, 100]:\n{xds}"
+        );
+        // Verify endpoints wght=100 and wght=900 map hidden axes to 0.
+        assert!(xds.contains("<dimension name=\"Weight\" xvalue=\"100\"/>"));
+        assert!(xds.contains("<dimension name=\"Weight\" xvalue=\"900\"/>"));
+
+        // 4. 180-deg and 360-deg circular arcs compile cleanly into 2 hidden axes and 3 HOI masters
+        //    (no 64-master sampled_gvar blowup!).
+        for (deg, label) in [(180.0_f64, "arc180"), (360.0_f64, "arc360")] {
+            let mut arc_doc = sample_doc();
+            arc_doc.axes = Some(AxesDocument {
+                axes: vec![Axis {
+                    tag: "SPIN".into(),
+                    name: "Spin".into(),
+                    kind: AxisKind::Continuous,
+                    hidden: false,
+                    min: 0.0,
+                    default: 0.0,
+                    max: deg,
+                    values: vec![],
+                    map: vec![],
+                }],
+                avar2: vec![],
+                bookmarks: BTreeMap::from([
+                    (
+                        "start".into(),
+                        Bookmark {
+                            at: BTreeMap::from([("SPIN".into(), 0.0)]),
+                            coverage: BookmarkCoverage::Full,
+                        },
+                    ),
+                    (
+                        "end".into(),
+                        Bookmark {
+                            at: BTreeMap::from([("SPIN".into(), deg)]),
+                            coverage: BookmarkCoverage::Full,
+                        },
+                    ),
+                ]),
+                instances: vec![],
+            });
+            let center = [320.0_f64, 320.0_f64];
+            let pts0 = [
+                ("bl", [280.0, 80.0]),
+                ("br", [360.0, 80.0]),
+                ("tr", [360.0, 560.0]),
+                ("tl", [280.0, 560.0]),
+            ];
+            let (sin_a, cos_a) = deg.to_radians().sin_cos();
+            let rot = |p: [f64; 2]| -> [f64; 2] {
+                let rx = p[0] - center[0];
+                let ry = p[1] - center[1];
+                [
+                    center[0] + cos_a * rx - sin_a * ry,
+                    center[1] + sin_a * rx + cos_a * ry,
+                ]
+            };
+            let end_rows: BTreeMap<String, Vec<[f64; 2]>> = pts0
+                .iter()
+                .map(|(k, p)| ((*k).to_owned(), vec![rot(*p)]))
+                .collect();
+            let bar_glyph = Glyph {
+                unicodes: vec!["U+002B".into()],
+                variation_sequences: vec![],
+                production_name: None,
+                script: Some("zyyy".into()),
+                category: Some("symbol".into()),
+                opentype_category: None,
+                export: true,
+                sort_key: None,
+                status: GlyphStatus::Approved,
+                mark_color: None,
+                note: None,
+                local_axes: vec![],
+                origin: OriginSample {
+                    at: LocationSpec::Bookmark("@start".into()),
+                    sha256: None,
+                    width: 640.0,
+                    lsb_expr: None,
+                    rsb_expr: None,
+                    v_advance: None,
+                    v_origin: None,
+                    tsb_expr: None,
+                    bsb_expr: None,
+                    anchors: BTreeMap::new(),
+                    components: vec![],
+                    construction: None,
+                    contours: vec![Contour {
+                        id: "bar".into(),
+                        role: ContourRole::Outer,
+                        parent: None,
+                        winding: Winding::Ccw,
+                        segments: vec![
+                            Segment::Move {
+                                id: "bl".into(),
+                                to: pts0[0].1,
+                                attrs: None,
+                            },
+                            Segment::Line {
+                                id: "br".into(),
+                                to: pts0[1].1,
+                                attrs: None,
+                            },
+                            Segment::Line {
+                                id: "tr".into(),
+                                to: pts0[2].1,
+                                attrs: None,
+                            },
+                            Segment::Line {
+                                id: "tl".into(),
+                                to: pts0[3].1,
+                                attrs: None,
+                            },
+                            Segment::Close,
+                        ],
+                    }],
+                    extensions: BTreeMap::new(),
+                },
+                samples: vec![Sample {
+                    id: "end".into(),
+                    at: LocationSpec::Bookmark("@end".into()),
+                    sha256: None,
+                    interpolation: model::SampleInterpolation::LinearPeak,
+                    support: BTreeMap::new(),
+                    width: Some(640.0),
+                    v_advance: None,
+                    anchors: BTreeMap::new(),
+                    components: BTreeMap::new(),
+                    contours: BTreeMap::from([("bar".into(), end_rows)]),
+                    deltas: None,
+                    extensions: BTreeMap::new(),
+                }],
+                trajectories: vec![Trajectory {
+                    id: format!("spin_{label}"),
+                    axis: "SPIN".into(),
+                    span: [
+                        LocationSpec::Bookmark("@start".into()),
+                        LocationSpec::Bookmark("@end".into()),
+                    ],
+                    support: BTreeMap::new(),
+                    targets: vec!["bar.*".into()],
+                    frame: TrajectoryFrame::World,
+                    handle_policy: HandlePolicy::RotateWithTangent,
+                    curve: TrajectoryCurve::CircularArc {
+                        center,
+                        direction: "ccw".into(),
+                        sweep_deg: Some(deg),
+                    },
+                    timing: TrajectoryTiming::Linear,
+                    join_lower: None,
+                    join_upper: None,
+                    suspended: None,
+                }],
+                variants: vec![],
+                evidence: vec![],
+                proposals: BTreeMap::new(),
+                extensions: BTreeMap::new(),
+            };
+            arc_doc.glyphs = BTreeMap::from([("plus".into(), bar_glyph)]);
+            let arep = export_designspace_with_mode(
+                &arc_doc,
+                None,
+                &tmp.path().join(label),
+                model::HoiCompileMode::Avar2Basis,
+            )
+            .expect("basis trig arc");
+            assert_eq!(
+                arep.avar2_axis_count, 2,
+                "{label} must allocate exactly 2 hidden trigonometric axes"
+            );
+            assert_eq!(
+                arep.hoi_peak_count, 3,
+                "{label} must emit 3 rank-1 HOI masters (1 unipolar + 1 bipolar), not 20-64 sampled masters"
+            );
+            assert_eq!(
+                arep.master_count, 5,
+                "{label} total masters = 2 base + 3 HOI"
+            );
+        }
+    }
 }
