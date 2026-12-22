@@ -189,6 +189,28 @@ pub fn validate(doc: &Document) -> ValidationReport {
         }
 
         let active_axes = style_info.axes.as_ref().or(doc.axes.as_ref());
+        if let Some(stroke) = &style_info.default_stroke {
+            validate_stroke_spec(
+                &format!("{style_name}.style.default_stroke"),
+                stroke,
+                &mut report,
+            );
+        }
+        for (idx, sample) in style_info.stroke_samples.iter().enumerate() {
+            let path = format!("{style_name}.style.stroke_samples[{idx}]");
+            if let Err(err) = sample.at.resolve(active_axes) {
+                report.error("invalid_stroke_sample_location", format!("{path}.at"), err);
+            }
+            validate_stroke_numbers(
+                &path,
+                sample.width,
+                sample.height,
+                sample.angle,
+                sample.position,
+                None,
+                &mut report,
+            );
+        }
         for (glyph_name, glyph) in glyphs {
             report.glyph_count += 1;
             validate_glyph(
@@ -234,6 +256,13 @@ fn validate_glyph(
                 "duplicate_contour_id",
                 format!("{gpath}.origin.{}", contour.id),
                 "duplicate contour ID in origin",
+            );
+        }
+        if let Some(stroke) = &contour.stroke {
+            validate_stroke_spec(
+                &format!("{gpath}.origin.{}.stroke", contour.id),
+                stroke,
+                report,
             );
         }
         validate_contour_origin(&gpath, contour, grid, &mut node_addresses, report);
@@ -306,6 +335,26 @@ fn validate_glyph(
                     );
                 }
             }
+        }
+
+        for (cid, stroke_override) in &sample.strokes {
+            let path = format!("{spath}.strokes.{cid}");
+            if !contour_ids.contains(cid.as_str()) {
+                report.error(
+                    "unknown_stroke_contour",
+                    &path,
+                    "sample stroke override references contour ID absent from origin",
+                );
+            }
+            validate_stroke_numbers(
+                &path,
+                stroke_override.width,
+                stroke_override.height,
+                stroke_override.angle,
+                stroke_override.position,
+                None,
+                report,
+            );
         }
 
         if let Some(deltas) = &sample.deltas {
@@ -402,6 +451,78 @@ fn validate_glyph(
                 format!("specimen sheet {:?} has no line {:?}", ev.sheet, ev.line),
             );
         }
+    }
+}
+
+fn validate_stroke_spec(
+    path: &str,
+    stroke: &crate::model::StrokeSpec,
+    report: &mut ValidationReport,
+) {
+    validate_stroke_numbers(
+        path,
+        stroke.width,
+        stroke.height,
+        stroke.angle,
+        stroke.position,
+        stroke.miter_limit,
+        report,
+    );
+}
+
+fn validate_stroke_numbers(
+    path: &str,
+    width: Option<f64>,
+    height: Option<f64>,
+    angle: Option<f64>,
+    position: Option<f64>,
+    miter_limit: Option<f64>,
+    report: &mut ValidationReport,
+) {
+    if let Some(w) = width
+        && (!w.is_finite() || w <= 0.0)
+    {
+        report.error(
+            "invalid_stroke_width",
+            format!("{path}.width"),
+            format!("stroke width must be finite and > 0, got {w}"),
+        );
+    }
+    if let Some(h) = height
+        && (!h.is_finite() || h <= 0.0)
+    {
+        report.error(
+            "invalid_stroke_height",
+            format!("{path}.height"),
+            format!("stroke height must be finite and > 0, got {h}"),
+        );
+    }
+    if let Some(a) = angle
+        && !a.is_finite()
+    {
+        report.error(
+            "invalid_stroke_angle",
+            format!("{path}.angle"),
+            "stroke angle must be finite",
+        );
+    }
+    if let Some(p) = position
+        && (!p.is_finite() || !(-1.0..=1.0).contains(&p))
+    {
+        report.error(
+            "invalid_stroke_position",
+            format!("{path}.position"),
+            format!("stroke position must be within [-1.0, 1.0], got {p}"),
+        );
+    }
+    if let Some(m) = miter_limit
+        && (!m.is_finite() || m <= 0.0)
+    {
+        report.error(
+            "invalid_stroke_miter_limit",
+            format!("{path}.miter_limit"),
+            format!("stroke miter_limit must be finite and > 0, got {m}"),
+        );
     }
 }
 

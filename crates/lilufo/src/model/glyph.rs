@@ -546,6 +546,155 @@ pub enum Winding {
     Open,
 }
 
+/// Line cap style at open contour endpoints when expanding a live stroke.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StrokeCap {
+    Butt,
+    #[default]
+    Round,
+    Square,
+}
+
+/// Corner join style when expanding a live stroke.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StrokeJoin {
+    #[default]
+    Round,
+    Miter,
+    Bevel,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// Live non-destructive stroke specification attached to a contour or style default.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StrokeSpec {
+    /// When `true`, inherit unset fields from `style.default_stroke` (and `style.stroke_samples`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub inherit: bool,
+    /// Primary horizontal stroke width in font units.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
+    /// Optional perpendicular nib height in font units (defaults to `width` for a circular pen).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
+    /// Nib rotation angle in degrees counter-clockwise (default `0.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub angle: Option<f64>,
+    /// Offset placement relative to the path: `-1.0` left/inside, `0.0` center, `+1.0` right/outside.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<f64>,
+    /// Cap at the start of an open contour (defaults to `cap`, then `round`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_cap: Option<StrokeCap>,
+    /// Cap at the end of an open contour (defaults to `cap`, then `round`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_cap: Option<StrokeCap>,
+    /// Shorthand cap applied to both start and end when `start_cap`/`end_cap` are omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cap: Option<StrokeCap>,
+    /// Corner join style (`round`, `miter`, `bevel`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub join: Option<StrokeJoin>,
+    /// Miter limit ratio when `join == miter` (default `4.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub miter_limit: Option<f64>,
+    /// Whether self-intersections and overlapping strokes should be unioned during expansion (default `true`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remove_overlap: Option<bool>,
+}
+
+/// Per-contour stroke overrides inside a variation [`Sample`].
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ContourStrokeOverride {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub angle: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<f64>,
+}
+
+/// Fully resolved stroke parameters for rendering or expansion at a designspace location.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ResolvedStroke {
+    pub width: f64,
+    pub height: f64,
+    pub angle: f64,
+    pub position: f64,
+    pub start_cap: StrokeCap,
+    pub end_cap: StrokeCap,
+    pub join: StrokeJoin,
+    pub miter_limit: f64,
+    pub remove_overlap: bool,
+}
+
+impl StrokeSpec {
+    /// Resolve this stroke spec against an optional evaluated style default stroke.
+    /// Returns `None` if neither specifies a positive width.
+    pub fn resolve(&self, style_default: Option<&ResolvedStroke>) -> Option<ResolvedStroke> {
+        let base = self.inherit.then_some(style_default).flatten();
+        let width = self
+            .width
+            .or_else(|| base.map(|b| b.width))
+            .filter(|w| w.is_finite() && *w > 0.0)?;
+        let height = self
+            .height
+            .or_else(|| {
+                if self.width.is_some() {
+                    Some(width)
+                } else {
+                    base.map(|b| b.height)
+                }
+            })
+            .unwrap_or(width);
+        let angle = self.angle.or_else(|| base.map(|b| b.angle)).unwrap_or(0.0);
+        let position = self
+            .position
+            .or_else(|| base.map(|b| b.position))
+            .unwrap_or(0.0);
+        let start_cap = self
+            .start_cap
+            .or(self.cap)
+            .or_else(|| base.map(|b| b.start_cap))
+            .unwrap_or(StrokeCap::Round);
+        let end_cap = self
+            .end_cap
+            .or(self.cap)
+            .or_else(|| base.map(|b| b.end_cap))
+            .unwrap_or(StrokeCap::Round);
+        let join = self
+            .join
+            .or_else(|| base.map(|b| b.join))
+            .unwrap_or(StrokeJoin::Round);
+        let miter_limit = self
+            .miter_limit
+            .or_else(|| base.map(|b| b.miter_limit))
+            .unwrap_or(4.0);
+        let remove_overlap = self
+            .remove_overlap
+            .or_else(|| base.map(|b| b.remove_overlap))
+            .unwrap_or(true);
+        Some(ResolvedStroke {
+            width,
+            height,
+            angle,
+            position,
+            start_cap,
+            end_cap,
+            join,
+            miter_limit,
+            remove_overlap,
+        })
+    }
+}
+
 /// One contour declared in `origin`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Contour {
@@ -556,6 +705,9 @@ pub struct Contour {
     pub parent: Option<String>,
     #[serde(default)]
     pub winding: Winding,
+    /// Optional non-destructive live stroke attached to this contour (open or closed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke: Option<StrokeSpec>,
     pub segments: Vec<Segment>,
 }
 
@@ -738,6 +890,9 @@ pub struct Sample {
     /// Topology-once coordinate rows: `contour_id -> segment_key -> [[x, y], ...]`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub contours: BTreeMap<String, BTreeMap<String, Vec<[f64; 2]>>>,
+    /// Optional per-contour stroke overrides at this location (`contour_id -> override`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub strokes: BTreeMap<String, ContourStrokeOverride>,
     /// Optional per-sample mark color override (`#RRGGBB` or `#RRGGBBAA`), inheriting `glyph.mark_color` when omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mark_color: Option<String>,

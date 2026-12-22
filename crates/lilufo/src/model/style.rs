@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::axes::{AxesDocument, CoordMap, LocationSpec};
-use super::glyph::Glyph;
+use super::glyph::{Glyph, StrokeSpec};
 use super::kerning::KerningTable;
 
 /// One OpenType `gasp` range record controlling grid-fitting and grayscale rendering by PPEM.
@@ -116,6 +116,20 @@ pub struct StyleMetricSample {
     pub caret_slope_run: Option<i16>,
 }
 
+/// Variable style-wide default stroke sample evaluated across designspace axes (`wght`, `opsz`, ...).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StyleStrokeSample {
+    pub at: LocationSpec,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub angle: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<f64>,
+}
+
 /// Style-level header (`style.json`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct StyleInfo {
@@ -164,6 +178,12 @@ pub struct StyleInfo {
     /// Variable style-wide metric samples (`MVAR`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub metric_samples: Vec<StyleMetricSample>,
+    /// Optional style-wide default stroke inherited by contours with `stroke.inherit = true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_stroke: Option<StrokeSpec>,
+    /// Variable style-wide default stroke samples across axes (for example `wght` or `opsz`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stroke_samples: Vec<StyleStrokeSample>,
     /// Optional PostScript/TrueType hinting and `gasp` configuration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hinting: Option<HintingInfo>,

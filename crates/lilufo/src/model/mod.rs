@@ -31,9 +31,10 @@ pub use font::{
     StatDesignAxis, StatTable, VarcMode,
 };
 pub use glyph::{
-    ConstructionRecipe, Contour, ContourRole, EvidenceRef, Glyph, GlyphStatus, NodeAttrs,
-    OriginSample, Proposal, Sample, SampleInterpolation, Segment, SmoothKind, SparseDeltas,
-    TangentAxis, TangentConstraint, VarcComponent, Variant, Winding,
+    ConstructionRecipe, Contour, ContourRole, ContourStrokeOverride, EvidenceRef, Glyph,
+    GlyphStatus, NodeAttrs, OriginSample, Proposal, ResolvedStroke, Sample, SampleInterpolation,
+    Segment, SmoothKind, SparseDeltas, StrokeCap, StrokeJoin, StrokeSpec, TangentAxis,
+    TangentConstraint, VarcComponent, Variant, Winding,
 };
 pub use hoi::{
     HandlePolicy, HoiMonomialDeltas, Trajectory, TrajectoryCurve, TrajectoryFrame, TrajectoryTiming,
@@ -46,7 +47,8 @@ pub use proofs::{
 };
 pub use specimen::{SpecimenLine, SpecimenProvenance, SpecimenSheet, SpecimensDocument};
 pub use style::{
-    GaspRecord, HintingInfo, StyleDocument, StyleInfo, StyleMetricSample, VerticalMetrics,
+    GaspRecord, HintingInfo, StyleDocument, StyleInfo, StyleMetricSample, StyleStrokeSample,
+    VerticalMetrics,
 };
 
 /// Complete logical `lilufo` font family document (supporting single-style shorthand and multi-style families).

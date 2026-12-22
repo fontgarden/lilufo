@@ -221,6 +221,8 @@ pub enum ShardingPolicy {
     ScriptBlock,
     /// Group large CJK sets into 256-codepoint Unicode block shards.
     Unicode256,
+    /// Write one deterministic shard per glyph (ideal for small icon fonts).
+    PerGlyph,
 }
 
 /// Top-level `font.json` metadata document.

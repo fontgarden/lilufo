@@ -11,8 +11,8 @@ use crate::model::hoi::{
     quad_to_cubic_controls,
 };
 use crate::model::{
-    AxesDocument, Contour, CoordMap, Document, Glyph, KerningTable, Sample, SampleInterpolation,
-    Segment, TangentAxis, TangentConstraint, VarcComponent,
+    AxesDocument, Contour, CoordMap, Document, Glyph, KerningTable, ResolvedStroke, Sample,
+    SampleInterpolation, Segment, StyleInfo, TangentAxis, TangentConstraint, VarcComponent,
 };
 
 /// Raw evaluated coordinate rows (`contour_id -> segment_key -> [[x, y], ...]`).
@@ -30,12 +30,14 @@ pub struct EvaluatedGlyph {
     pub contour_rows: ContourRows,
 }
 
-/// One evaluated contour with exact `kurbo::BezPath` and resolved node positions.
+/// One evaluated contour with exact `kurbo::BezPath`, resolved node positions,
+/// and optional resolved live stroke parameters at the query location.
 #[derive(Clone, Debug)]
 pub struct EvaluatedContour {
     pub id: String,
     pub path: BezPath,
     pub nodes: BTreeMap<String, [f64; 2]>,
+    pub stroke: Option<ResolvedStroke>,
 }
 
 impl EvaluatedGlyph {
@@ -640,7 +642,94 @@ pub fn evaluate_glyph_with_options(
         .get(glyph_name)
         .ok_or_else(|| format!("glyph {glyph_name:?} not found"))?;
     let active_axes = style_info.axes.as_ref().or(doc.axes.as_ref());
-    evaluate_glyph_inner(glyph, active_axes, at, apply_hoi)
+    let style_stroke = evaluate_style_stroke(style_info, active_axes, at)?;
+    evaluate_glyph_inner(glyph, active_axes, style_stroke.as_ref(), at, apply_hoi)
+}
+
+/// Evaluate a style's default stroke across `style.stroke_samples` at user-space location `at`.
+pub fn evaluate_style_stroke(
+    style: &StyleInfo,
+    axes: Option<&AxesDocument>,
+    at: &CoordMap,
+) -> Result<Option<ResolvedStroke>, String> {
+    let Some(base_spec) = style.default_stroke.as_ref() else {
+        return Ok(None);
+    };
+    let Some(base) = base_spec.resolve(None) else {
+        return Ok(None);
+    };
+    if style.stroke_samples.is_empty() {
+        return Ok(Some(base));
+    }
+    let default_loc = axes.map(AxesDocument::default_location).unwrap_or_default();
+    let mut query = default_loc.clone();
+    for (k, v) in at {
+        query.insert(k.clone(), *v);
+    }
+    let query_norm = normalize_location(axes, &default_loc, &query);
+
+    let mut samples: Vec<(NormalizedLoc, [f64; 4])> = Vec::new();
+    samples.push((
+        NormalizedLoc::new(),
+        [base.width, base.height, base.angle, base.position],
+    ));
+    for sample in &style.stroke_samples {
+        let loc = sample.at.resolve(axes)?;
+        let norm = normalize_location(axes, &default_loc, &loc);
+        let width = sample.width.unwrap_or(base.width);
+        let height = sample.height.unwrap_or_else(|| {
+            if sample.width.is_some() {
+                width
+            } else {
+                base.height
+            }
+        });
+        let angle = sample.angle.unwrap_or(base.angle);
+        let position = sample.position.unwrap_or(base.position);
+        samples.push((norm, [width, height, angle, position]));
+    }
+    let [width, height, angle, position] = interpolate_stroke_quad(&samples, &query_norm);
+    Ok(Some(ResolvedStroke {
+        width: width.max(0.01),
+        height: height.max(0.01),
+        angle,
+        position: position.clamp(-1.0, 1.0),
+        ..base
+    }))
+}
+
+fn interpolate_stroke_quad(
+    samples: &[(NormalizedLoc, [f64; 4])],
+    query: &NormalizedLoc,
+) -> [f64; 4] {
+    if samples.len() <= 1 {
+        return samples.first().map_or([0.0; 4], |s| s.1);
+    }
+    let norms: Vec<NormalizedLoc> = samples.iter().map(|(n, _)| n.clone()).collect();
+    let (order, supports) = compute_master_supports(&norms);
+    let mut deltas: Vec<[f64; 4]> = Vec::with_capacity(order.len());
+    for (pos_i, &idx_i) in order.iter().enumerate() {
+        let mut d = samples[idx_i].1;
+        for pos_j in 0..pos_i {
+            let s = support_scalar(&supports[pos_j], &norms[idx_i]);
+            if s != 0.0 {
+                for c in 0..4 {
+                    d[c] -= s * deltas[pos_j][c];
+                }
+            }
+        }
+        deltas.push(d);
+    }
+    let mut out = [0.0; 4];
+    for (pos, delta) in deltas.iter().enumerate() {
+        let w = support_scalar(&supports[pos], query);
+        if w != 0.0 {
+            for c in 0..4 {
+                out[c] += w * delta[c];
+            }
+        }
+    }
+    out
 }
 
 /// Evaluate a directional kerning table at user-space coordinates `at`.
@@ -746,6 +835,7 @@ fn resolve_kerning_location_key(
 fn evaluate_glyph_inner(
     glyph: &Glyph,
     axes: Option<&AxesDocument>,
+    style_stroke: Option<&ResolvedStroke>,
     at: &CoordMap,
     apply_hoi: bool,
 ) -> Result<EvaluatedGlyph, String> {
@@ -765,13 +855,23 @@ fn evaluate_glyph_inner(
         None => raw_query,
     };
 
-    evaluate_glyph_at_effective(glyph, axes, &query, apply_hoi)
+    evaluate_glyph_at_effective_with_stroke(glyph, axes, style_stroke, &query, apply_hoi)
 }
 
 /// Pure field evaluator on an already-coupled effective location `query` (never reapplies `avar2`).
 pub(crate) fn evaluate_glyph_at_effective(
     glyph: &Glyph,
     axes: Option<&AxesDocument>,
+    query: &CoordMap,
+    apply_hoi: bool,
+) -> Result<EvaluatedGlyph, String> {
+    evaluate_glyph_at_effective_with_stroke(glyph, axes, None, query, apply_hoi)
+}
+
+fn evaluate_glyph_at_effective_with_stroke(
+    glyph: &Glyph,
+    axes: Option<&AxesDocument>,
+    style_stroke: Option<&ResolvedStroke>,
     query: &CoordMap,
     apply_hoi: bool,
 ) -> Result<EvaluatedGlyph, String> {
@@ -806,7 +906,13 @@ pub(crate) fn evaluate_glyph_at_effective(
         switched.samples = variant.samples.clone();
         switched.trajectories = variant.trajectories.clone();
         switched.variants.clear();
-        return evaluate_glyph_at_effective(&switched, axes, query, apply_hoi);
+        return evaluate_glyph_at_effective_with_stroke(
+            &switched,
+            axes,
+            style_stroke,
+            query,
+            apply_hoi,
+        );
     }
 
     let origin_loc = glyph.origin.at.resolve(axes)?;
@@ -1173,15 +1279,18 @@ pub(crate) fn evaluate_glyph_at_effective(
         }
     }
 
-    // 4. Reconstruct exact `kurbo::BezPath` contours.
+    // 4. Reconstruct exact `kurbo::BezPath` contours and resolve live strokes.
     let mut out_contours = Vec::with_capacity(glyph.origin.contours.len());
     for contour in &glyph.origin.contours {
         let rows = &coords[&contour.id];
         let (path, nodes) = build_bezpath(contour, rows);
+        let stroke =
+            evaluate_contour_stroke(contour, style_stroke, glyph, axes, &origin_loc, &query_norm)?;
         out_contours.push(EvaluatedContour {
             id: contour.id.clone(),
             path,
             nodes,
+            stroke,
         });
     }
 
@@ -1193,6 +1302,56 @@ pub(crate) fn evaluate_glyph_at_effective(
         contours: out_contours,
         contour_rows: coords,
     })
+}
+
+fn evaluate_contour_stroke(
+    contour: &Contour,
+    style_stroke: Option<&ResolvedStroke>,
+    glyph: &Glyph,
+    axes: Option<&AxesDocument>,
+    origin_loc: &CoordMap,
+    query_norm: &NormalizedLoc,
+) -> Result<Option<ResolvedStroke>, String> {
+    let Some(spec) = contour.stroke.as_ref() else {
+        return Ok(None);
+    };
+    let Some(base) = spec.resolve(style_stroke) else {
+        return Ok(None);
+    };
+    let mut samples: Vec<(NormalizedLoc, [f64; 4])> = Vec::new();
+    samples.push((
+        NormalizedLoc::new(),
+        [base.width, base.height, base.angle, base.position],
+    ));
+    for sample in &glyph.samples {
+        let Some(over) = sample.strokes.get(&contour.id) else {
+            continue;
+        };
+        let sample_loc = sample.at.resolve(axes)?;
+        let norm = normalize_location(axes, origin_loc, &sample_loc);
+        let width = over.width.unwrap_or(base.width);
+        let height = over.height.unwrap_or_else(|| {
+            if over.width.is_some() {
+                width
+            } else {
+                base.height
+            }
+        });
+        let angle = over.angle.unwrap_or(base.angle);
+        let position = over.position.unwrap_or(base.position);
+        samples.push((norm, [width, height, angle, position]));
+    }
+    if samples.len() <= 1 {
+        return Ok(Some(base));
+    }
+    let [width, height, angle, position] = interpolate_stroke_quad(&samples, query_norm);
+    Ok(Some(ResolvedStroke {
+        width: width.max(0.01),
+        height: height.max(0.01),
+        angle,
+        position: position.clamp(-1.0, 1.0),
+        ..base
+    }))
 }
 
 fn evaluate_linear_at_effective(

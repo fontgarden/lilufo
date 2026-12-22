@@ -136,6 +136,9 @@ pub fn infer_script_from_glyph_name(name: &str) -> Option<&'static str> {
 /// Deterministic block-shard name for a glyph (spec §6.2), producing lowercase ASCII filenames
 /// with zero case-mangling on macOS/Windows filesystems.
 pub fn shard_for_glyph(name: &str, glyph: &Glyph, policy: ShardingPolicy) -> String {
+    if policy == ShardingPolicy::PerGlyph {
+        return sanitize_shard(name);
+    }
     if name == ".notdef"
         || name == "space"
         || name == "nbspace"

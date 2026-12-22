@@ -465,6 +465,17 @@
             "$ref": "#/$defs/Segment"
           }
         },
+        "stroke": {
+          "description": "Optional non-destructive live stroke attached to this contour (open or closed).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StrokeSpec"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "winding": {
           "$ref": "#/$defs/Winding",
           "default": "ccw"
@@ -483,6 +494,40 @@
         "counter",
         "open"
       ]
+    },
+    "ContourStrokeOverride": {
+      "description": "Per-contour stroke overrides inside a variation [`Sample`].",
+      "type": "object",
+      "properties": {
+        "angle": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "height": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "position": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "width": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        }
+      }
     },
     "DesignSystem": {
       "description": "Physical design-system document (`design.json`).",
@@ -2094,11 +2139,25 @@
         "interpolation": {
           "$ref": "#/$defs/SampleInterpolation"
         },
+        "mark_color": {
+          "description": "Optional per-sample mark color override (`#RRGGBB` or `#RRGGBBAA`), inheriting `glyph.mark_color` when omitted.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "sha256": {
           "type": [
             "string",
             "null"
           ]
+        },
+        "strokes": {
+          "description": "Optional per-contour stroke overrides at this location (`contour_id -> override`).",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ContourStrokeOverride"
+          }
         },
         "support": {
           "description": "Optional explicit OpenType support tent `{axis: [min, peak, max]}`.",
@@ -2691,6 +2750,11 @@
           "description": "Group large CJK sets into 256-codepoint Unicode block shards.",
           "type": "string",
           "const": "unicode256"
+        },
+        {
+          "description": "Write one deterministic shard per glyph (ideal for small icon fonts).",
+          "type": "string",
+          "const": "per_glyph"
         }
       ]
     },
@@ -3047,6 +3111,125 @@
         }
       }
     },
+    "StrokeCap": {
+      "description": "Line cap style at open contour endpoints when expanding a live stroke.",
+      "type": "string",
+      "enum": [
+        "butt",
+        "round",
+        "square"
+      ]
+    },
+    "StrokeJoin": {
+      "description": "Corner join style when expanding a live stroke.",
+      "type": "string",
+      "enum": [
+        "round",
+        "miter",
+        "bevel"
+      ]
+    },
+    "StrokeSpec": {
+      "description": "Live non-destructive stroke specification attached to a contour or style default.",
+      "type": "object",
+      "properties": {
+        "angle": {
+          "description": "Nib rotation angle in degrees counter-clockwise (default `0.0`).",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "cap": {
+          "description": "Shorthand cap applied to both start and end when `start_cap`/`end_cap` are omitted.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StrokeCap"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "end_cap": {
+          "description": "Cap at the end of an open contour (defaults to `cap`, then `round`).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StrokeCap"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "height": {
+          "description": "Optional perpendicular nib height in font units (defaults to `width` for a circular pen).",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "inherit": {
+          "description": "When `true`, inherit unset fields from `style.default_stroke` (and `style.stroke_samples`).",
+          "type": "boolean"
+        },
+        "join": {
+          "description": "Corner join style (`round`, `miter`, `bevel`).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StrokeJoin"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "miter_limit": {
+          "description": "Miter limit ratio when `join == miter` (default `4.0`).",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "position": {
+          "description": "Offset placement relative to the path: `-1.0` left/inside, `0.0` center, `+1.0` right/outside.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "remove_overlap": {
+          "description": "Whether self-intersections and overlapping strokes should be unioned during expansion (default `true`).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "start_cap": {
+          "description": "Cap at the start of an open contour (defaults to `cap`, then `round`).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StrokeCap"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "width": {
+          "description": "Primary horizontal stroke width in font units.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        }
+      }
+    },
     "StyleDocument": {
       "description": "Complete style payload (metadata, directional kerning tables, and glyph dictionary).",
       "type": "object",
@@ -3121,6 +3304,17 @@
           "format": "int16",
           "maximum": 32767,
           "minimum": -32768
+        },
+        "default_stroke": {
+          "description": "Optional style-wide default stroke inherited by contours with `stroke.inherit = true`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StrokeSpec"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "descender": {
           "type": [
@@ -3232,6 +3426,13 @@
           "format": "int16",
           "maximum": 32767,
           "minimum": -32768
+        },
+        "stroke_samples": {
+          "description": "Variable style-wide default stroke samples across axes (for example `wght` or `opsz`).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StyleStrokeSample"
+          }
         },
         "underline_position": {
           "type": [
@@ -3374,6 +3575,46 @@
           "format": "int16",
           "maximum": 32767,
           "minimum": -32768
+        }
+      },
+      "required": [
+        "at"
+      ]
+    },
+    "StyleStrokeSample": {
+      "description": "Variable style-wide default stroke sample evaluated across designspace axes (`wght`, `opsz`, ...).",
+      "type": "object",
+      "properties": {
+        "angle": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "at": {
+          "$ref": "#/$defs/LocationSpec"
+        },
+        "height": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "position": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "width": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
         }
       },
       "required": [

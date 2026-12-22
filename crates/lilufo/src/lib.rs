@@ -16,7 +16,10 @@ pub mod validate;
 pub mod verify;
 
 pub use canonical::{sha256_full, sha256_short, to_canonical_json};
-pub use evaluate::{EvaluatedContour, EvaluatedGlyph, evaluate_glyph, evaluate_glyph_with_options};
+pub use evaluate::{
+    EvaluatedContour, EvaluatedGlyph, evaluate_glyph, evaluate_glyph_with_options,
+    evaluate_style_stroke,
+};
 pub use export_ufo::{
     ExportReport, ExportedSource, export_designspace, export_designspace_masters_only,
     export_designspace_with_mode,
@@ -96,6 +99,7 @@ mod tests {
                 role: ContourRole::Outer,
                 parent: None,
                 winding: Winding::Ccw,
+                stroke: None,
                 segments: vec![
                     Segment::Move {
                         id: "bottom".into(),
@@ -187,6 +191,7 @@ mod tests {
                     anchors: BTreeMap::from([("top".into(), [304.0, 540.0])]),
                     components: BTreeMap::new(),
                     contours: BTreeMap::from([("outer".into(), bold_rows)]),
+                    strokes: BTreeMap::new(),
                     mark_color: None,
                     deltas: None,
                     extensions: BTreeMap::new(),
@@ -208,6 +213,7 @@ mod tests {
                     anchors: BTreeMap::new(),
                     components: BTreeMap::new(),
                     contours: BTreeMap::new(),
+                    strokes: BTreeMap::new(),
                     mark_color: None,
                     deltas: Some(SparseDeltas {
                         width: Some(16.0),
@@ -353,6 +359,8 @@ mod tests {
                 os2_panose: None,
                 is_fixed_pitch: false,
                 metric_samples: vec![],
+                default_stroke: None,
+                stroke_samples: vec![],
                 hinting: None,
                 extensions: BTreeMap::new(),
             }),
@@ -741,6 +749,7 @@ mod tests {
                 role: ContourRole::Outer,
                 parent: None,
                 winding: Winding::Ccw,
+                stroke: None,
                 segments: vec![
                     Segment::Move {
                         id: "n0".into(),
@@ -762,6 +771,7 @@ mod tests {
                 role: ContourRole::Open,
                 parent: None,
                 winding: Winding::Open,
+                stroke: None,
                 segments: vec![
                     Segment::Move {
                         id: "s0".into(),
@@ -1321,6 +1331,7 @@ mod tests {
                     anchors: BTreeMap::new(),
                     components: BTreeMap::new(),
                     contours: BTreeMap::new(),
+                    strokes: BTreeMap::new(),
                     mark_color: None,
                     deltas: None,
                     extensions: BTreeMap::new(),
@@ -1339,6 +1350,7 @@ mod tests {
                     anchors: BTreeMap::new(),
                     components: BTreeMap::new(),
                     contours: BTreeMap::new(),
+                    strokes: BTreeMap::new(),
                     mark_color: None,
                     deltas: None,
                     extensions: BTreeMap::new(),
@@ -1378,6 +1390,7 @@ mod tests {
                 anchors: BTreeMap::new(),
                 components: BTreeMap::new(),
                 contours: BTreeMap::new(),
+                strokes: BTreeMap::new(),
                 mark_color: None,
                 deltas: None,
                 extensions: BTreeMap::new(),
@@ -2403,6 +2416,7 @@ mod tests {
                         role: ContourRole::Outer,
                         parent: None,
                         winding: Winding::Ccw,
+                        stroke: None,
                         segments: vec![
                             Segment::Move {
                                 id: "bl".into(),
@@ -2440,6 +2454,7 @@ mod tests {
                     anchors: BTreeMap::new(),
                     components: BTreeMap::new(),
                     contours: BTreeMap::from([("bar".into(), end_rows)]),
+                    strokes: BTreeMap::new(),
                     mark_color: None,
                     deltas: None,
                     extensions: BTreeMap::new(),
@@ -2491,5 +2506,98 @@ mod tests {
                 "{label} total masters = 2 base + 3 HOI"
             );
         }
+    }
+
+    #[test]
+    fn live_strokes_mix_with_outlines_validate_and_interpolate_across_axes() {
+        let mut doc = sample_doc();
+        let style = doc.style.as_mut().unwrap();
+        style.default_stroke = Some(model::StrokeSpec {
+            inherit: false,
+            width: Some(72.0),
+            cap: Some(model::StrokeCap::Round),
+            join: Some(model::StrokeJoin::Round),
+            ..Default::default()
+        });
+        style.stroke_samples = vec![
+            model::StyleStrokeSample {
+                at: LocationSpec::Coords(BTreeMap::from([("wght".into(), 700.0)])),
+                width: Some(108.0),
+                height: None,
+                angle: None,
+                position: None,
+            },
+            model::StyleStrokeSample {
+                at: LocationSpec::Coords(BTreeMap::from([("opsz".into(), 72.0)])),
+                width: Some(48.0),
+                height: None,
+                angle: None,
+                position: None,
+            },
+        ];
+        let g = doc.glyphs.get_mut("o").unwrap();
+        g.samples.clear();
+        g.trajectories.clear();
+        // Mix a stroked open centerline with a regular filled outline contour.
+        g.origin.contours.push(Contour {
+            id: "slash".into(),
+            role: ContourRole::Open,
+            parent: None,
+            winding: Winding::Open,
+            stroke: Some(model::StrokeSpec {
+                inherit: true,
+                ..Default::default()
+            }),
+            segments: vec![
+                Segment::Move {
+                    id: "s0".into(),
+                    to: [100.0, 100.0],
+                    attrs: None,
+                },
+                Segment::Line {
+                    id: "s1".into(),
+                    to: [400.0, 400.0],
+                    attrs: None,
+                },
+            ],
+        });
+
+        let report = validate(&doc);
+        assert!(
+            report.ok,
+            "stroke document validates: {:?}",
+            report.diagnostics
+        );
+
+        let canonical = to_canonical_json(&doc).expect("canonical json");
+        let reparsed: Document = serde_json::from_str(&canonical).expect("round-trip json");
+        assert_eq!(
+            reparsed.style.as_ref().unwrap().default_stroke,
+            doc.style.as_ref().unwrap().default_stroke
+        );
+
+        // At default (wght=400, opsz=14): outer has no stroke, slash inherits 72u.
+        let at_default =
+            evaluate_glyph(&reparsed, None, "o", &BTreeMap::new()).expect("eval default");
+        assert!(at_default.contours[0].stroke.is_none());
+        let s0 = at_default.contours[1]
+            .stroke
+            .expect("slash has resolved stroke");
+        assert!((s0.width - 72.0).abs() < 1e-6);
+
+        // At wght=550 (midpoint between 400 and 700): slash interpolates smoothly to 90u.
+        let at_mid = evaluate_glyph(
+            &reparsed,
+            None,
+            "o",
+            &BTreeMap::from([("wght".into(), 550.0)]),
+        )
+        .expect("eval mid");
+        let s_mid = at_mid.contours[1].stroke.expect("mid stroke");
+        assert!(
+            (s_mid.width - 90.0).abs() < 1e-4,
+            "expected interpolated stroke width 90, got {}",
+            s_mid.width
+        );
     }
 }
