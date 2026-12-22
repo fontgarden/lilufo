@@ -3353,8 +3353,11 @@ fn render_glif(
             render_glif_component(&mut out, comp);
         }
         for contour in &glyph.origin.contours {
-            // Open contours are non-exporting helper/skeleton geometry per spec §7.2.
-            if contour.role == ContourRole::Open || contour.winding == Winding::Open {
+            // Unstroked open contours are non-exporting helper/skeleton geometry per spec §7.2;
+            // stroked open contours carry live artwork and export as UFO open contours (`type="move"`).
+            if contour.stroke.is_none()
+                && (contour.role == ContourRole::Open || contour.winding == Winding::Open)
+            {
                 continue;
             }
             if let Some(rows) = eval.contour_rows.get(&contour.id) {

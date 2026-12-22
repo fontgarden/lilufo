@@ -2599,5 +2599,26 @@ mod tests {
             "expected interpolated stroke width 90, got {}",
             s_mid.width
         );
+
+        // Stroked open contours export to UFO GLIFs as open `type="move"` contours for editors.
+        let tmp = std::env::temp_dir().join("lilufo_live_stroke_ufo_export_test");
+        let _ = std::fs::remove_dir_all(&tmp);
+        let export = export_designspace_masters_only(&reparsed, None, &tmp)
+            .expect("export masters with stroked open contour");
+        let glif = std::fs::read_to_string(
+            tmp.join(&export.sources[0].filename)
+                .join("glyphs")
+                .join("o.glif"),
+        )
+        .expect("o.glif written");
+        assert!(
+            glif.contains("identifier=\"slash\""),
+            "stroked open contour exported to GLIF: {glif}"
+        );
+        assert!(
+            glif.contains("type=\"move\""),
+            "stroked open contour exported as UFO open path: {glif}"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
