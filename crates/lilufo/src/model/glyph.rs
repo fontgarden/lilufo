@@ -738,6 +738,9 @@ pub struct Sample {
     /// Topology-once coordinate rows: `contour_id -> segment_key -> [[x, y], ...]`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub contours: BTreeMap<String, BTreeMap<String, Vec<[f64; 2]>>>,
+    /// Optional per-sample mark color override (`#RRGGBB` or `#RRGGBBAA`), inheriting `glyph.mark_color` when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark_color: Option<String>,
     /// Sparse regional overrides / deltas (avoiding duplicating untouched contours).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deltas: Option<SparseDeltas>,

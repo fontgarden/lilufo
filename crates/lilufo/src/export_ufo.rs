@@ -1653,7 +1653,8 @@ fn write_sparse_master_ufo(
             evaluate_glyph_with_options(&eval_doc, None, gname, user_loc, bake_hoi)?
         };
         let fname = unique_glif_filename(gname, &mut used_filenames);
-        let glif_xml = render_glif(gname, glyph, &eval);
+        let mark_rgba = resolve_mark_color_rgba(glyph, active_axes, user_loc);
+        let glif_xml = render_glif(gname, glyph, &eval, mark_rgba.as_deref());
         fs::write(glyphs_dir.join(&fname), glif_xml).map_err(|e| e.to_string())?;
         contents.insert(gname.clone(), fname);
     }
@@ -1795,7 +1796,8 @@ fn write_master_ufo(
             }
         };
         let fname = unique_glif_filename(gname, &mut used_filenames);
-        let glif_xml = render_glif(gname, glyph, &eval);
+        let mark_rgba = resolve_mark_color_rgba(glyph, active_axes, user_loc);
+        let glif_xml = render_glif(gname, glyph, &eval, mark_rgba.as_deref());
         fs::write(glyphs_dir.join(&fname), glif_xml).map_err(|e| e.to_string())?;
         contents.insert(gname.clone(), fname);
     }
@@ -2274,6 +2276,7 @@ fn apply_poly_delta(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_designspace(
     axes_doc: Option<&AxesDocument>,
     family_name: &str,
@@ -3248,7 +3251,69 @@ fn render_contents_plist(contents: &BTreeMap<String, String>) -> String {
     out
 }
 
-fn render_glif(gname: &str, glyph: &Glyph, eval: &EvaluatedGlyph) -> String {
+fn hex_to_ufo_mark_color(raw: &str) -> Option<String> {
+    let hex = raw.trim().strip_prefix('#')?;
+    if hex.len() != 6 && hex.len() != 8 {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    let a = if hex.len() == 8 {
+        u8::from_str_radix(&hex[6..8], 16).ok()?
+    } else {
+        255
+    };
+    let fmt_c = |v: u8| -> String {
+        if v == 0 {
+            "0".to_string()
+        } else if v == 255 {
+            "1".to_string()
+        } else {
+            fmt_num((f64::from(v) / 255.0 * 10000.0).round() / 10000.0)
+        }
+    };
+    Some(format!(
+        "{},{},{},{}",
+        fmt_c(r),
+        fmt_c(g),
+        fmt_c(b),
+        fmt_c(a)
+    ))
+}
+
+fn resolve_mark_color_rgba(
+    glyph: &Glyph,
+    axes: Option<&AxesDocument>,
+    user_loc: &CoordMap,
+) -> Option<String> {
+    let target_key = coord_key(&fill_defaults(axes, user_loc));
+    for sample in &glyph.samples {
+        let Some(sample_mc) = sample.mark_color.as_deref() else {
+            continue;
+        };
+        if let Ok(resolved) = sample.at.resolve(axes)
+            && coord_key(&fill_defaults(axes, &resolved)) == target_key
+        {
+            let trimmed = sample_mc.trim();
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+                return None;
+            }
+            return hex_to_ufo_mark_color(trimmed);
+        }
+    }
+    glyph
+        .mark_color
+        .as_deref()
+        .and_then(hex_to_ufo_mark_color)
+}
+
+fn render_glif(
+    gname: &str,
+    glyph: &Glyph,
+    eval: &EvaluatedGlyph,
+    mark_color_rgba: Option<&str>,
+) -> String {
     let mut out = String::new();
     out.push_str("<?xml version='1.0' encoding='UTF-8'?>\n");
     out.push_str(&format!(
@@ -3297,6 +3362,12 @@ fn render_glif(gname: &str, glyph: &Glyph, eval: &EvaluatedGlyph) -> String {
             }
         }
         out.push_str("  </outline>\n");
+    }
+
+    if let Some(rgba) = mark_color_rgba {
+        out.push_str("  <lib>\n    <dict>\n      <key>public.markColor</key>\n      <string>");
+        out.push_str(&xml_esc(rgba));
+        out.push_str("</string>\n    </dict>\n  </lib>\n");
     }
 
     out.push_str("</glyph>\n");

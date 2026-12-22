@@ -1174,6 +1174,11 @@ def import_designspace(
 
             if changed:
                 any_master_changed = True
+            origin_mc = rgba_to_hex(orig_raw["lib"].get("public.markColor"))
+            sample_mc = rgba_to_hex(s_raw["lib"].get("public.markColor"))
+            if sample_mc != origin_mc:
+                sample_obj["mark_color"] = sample_mc or ""
+                any_master_changed = True
             candidate_samples.append((sample_obj, changed))
 
         # Only elide samples entirely on truly invariant glyphs; otherwise keep pin entries
