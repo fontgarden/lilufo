@@ -220,6 +220,7 @@ pub enum ShardingPolicy {
     #[default]
     ScriptBlock,
     /// Group large CJK sets into 256-codepoint Unicode block shards.
+    #[serde(rename = "unicode_256", alias = "unicode256")]
     Unicode256,
     /// Write one deterministic shard per glyph (ideal for small icon fonts).
     PerGlyph,

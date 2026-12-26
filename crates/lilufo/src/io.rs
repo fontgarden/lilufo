@@ -50,38 +50,39 @@ pub fn infer_script_from_cp(cp: u32) -> Option<&'static str> {
         0x0400..=0x052F | 0x2DE0..=0x2DFF | 0xA640..=0xA69F => Some("cyrl"),
         0x0530..=0x058F => Some("armn"),
         0x0590..=0x05FF => Some("hebr"),
-        0x0600..=0x06FF
-        | 0x0750..=0x077F
-        | 0x0870..=0x089F
-        | 0x08A0..=0x08FF
-        | 0xFB50..=0xFDFF
-        | 0xFE70..=0xFEFF => Some("arab"),
-        0x0900..=0x097F | 0x1CD0..=0x1CFF | 0xA8E0..=0xA8FF => Some("deva"),
+        0x0600..=0x06FF | 0x0750..=0x077F | 0x0870..=0x08FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF => {
+            Some("arab")
+        }
+        0x07C0..=0x07FF => Some("nkoo"),
+        0x0900..=0x097F | 0x1CD0..=0x1CFF | 0xA8E0..=0xA8FF | 0x11B00..=0x11B5F => Some("deva"),
         0x0980..=0x09FF => Some("beng"),
         0x0A00..=0x0A7F => Some("guru"),
         0x0A80..=0x0AFF => Some("gujr"),
         0x0B00..=0x0B7F => Some("orya"),
-        0x0B80..=0x0BFF => Some("taml"),
+        0x0B80..=0x0BFF | 0x11FC0..=0x11FFF => Some("taml"),
         0x0C00..=0x0C7F => Some("telu"),
         0x0C80..=0x0CFF => Some("knda"),
         0x0D00..=0x0D7F => Some("mlym"),
-        0x0D80..=0x0DFF => Some("sinh"),
+        0x0D80..=0x0DFF | 0x111E0..=0x111FF => Some("sinh"),
         0x0E00..=0x0E7F => Some("thai"),
         0x0E80..=0x0EFF => Some("laoo"),
         0x0F00..=0x0FFF => Some("tibt"),
-        0x1000..=0x109F => Some("mymr"),
+        0x1000..=0x109F | 0xA9E0..=0xA9FF | 0xAA60..=0xAA7F => Some("mymr"),
         0x10A0..=0x10FF => Some("geor"),
-        0x1200..=0x139F => Some("ethi"),
-        0x1780..=0x17FF => Some("khmr"),
+        0x1200..=0x139F | 0x2D80..=0x2DDF | 0xAB00..=0xAB2F | 0x1E7E0..=0x1E7FF => Some("ethi"),
+        0x1780..=0x17FF | 0x19E0..=0x19FF => Some("khmr"),
+        0x2D30..=0x2D7F => Some("tfng"),
         0x3040..=0x30FF => Some("hrkt"),
         0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF => Some("hang"),
         0x3400..=0x4DBF | 0x4E00..=0x9FFF => Some("hani"),
+        0xA500..=0xA63F => Some("vaii"),
+        0x1E900..=0x1E95F => Some("adlm"),
         _ => None,
     }
 }
 
 /// Infer an ISO 15924 lowercase script tag from an unencoded glyph's naming convention
-/// (for example `ka-deva.half`, `dvII`, `beh-ar.init`, `tav-hb`, `ka-beng`).
+/// (for example `ka-deva.half`, `dvII`, `beh-ar.init`, `pe-persian`, `tav-hb`, `ka-beng`).
 pub fn infer_script_from_glyph_name(name: &str) -> Option<&'static str> {
     let base = name.split('.').next().unwrap_or(name);
     if base.strip_prefix("dv").is_some_and(|rest| {
@@ -102,6 +103,8 @@ pub fn infer_script_from_glyph_name(name: &str) -> Option<&'static str> {
         ("dv", "deva"),
         ("arab", "arab"),
         ("ar", "arab"),
+        ("persian", "arab"),
+        ("urdu", "arab"),
         ("hebr", "hebr"),
         ("hb", "hebr"),
         ("beng", "beng"),
@@ -120,6 +123,10 @@ pub fn infer_script_from_glyph_name(name: &str) -> Option<&'static str> {
         ("geor", "geor"),
         ("ethi", "ethi"),
         ("khmr", "khmr"),
+        ("nkoo", "nkoo"),
+        ("tfng", "tfng"),
+        ("vaii", "vaii"),
+        ("adlm", "adlm"),
         ("armn", "armn"),
         ("cyrl", "cyrl"),
         ("cy", "cyrl"),
@@ -129,6 +136,12 @@ pub fn infer_script_from_glyph_name(name: &str) -> Option<&'static str> {
         if has_tag(suffix) {
             return Some(script);
         }
+    }
+    if low.contains("cyrillic") {
+        return Some("cyrl");
+    }
+    if low.contains("greek") {
+        return Some("grek");
     }
     None
 }
@@ -168,8 +181,11 @@ pub fn shard_for_glyph(name: &str, glyph: &Glyph, policy: ShardingPolicy) -> Str
 
     if let Some(cp) = first_cp {
         return match cp {
+            // Rule 5: Controls & space
             0x0000..=0x0020 | 0x007F..=0x009F => "base".to_owned(),
+            // Rule 6: ASCII printable
             0x0021..=0x007E => "latn-ascii".to_owned(),
+            // Rule 7: Latin Extended & Latin ligatures
             0x00A0..=0x02AF
             | 0x1D00..=0x1DBF
             | 0x1E00..=0x1EFF
@@ -177,20 +193,69 @@ pub fn shard_for_glyph(name: &str, glyph: &Glyph, policy: ShardingPolicy) -> Str
             | 0xA720..=0xA7FF
             | 0xAB30..=0xAB6F
             | 0xFB00..=0xFB06 => "latn-ext".to_owned(),
+            // Rule 8: Combining marks & spacing modifiers
             0x02B0..=0x036F | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F => {
                 "marks".to_owned()
             }
+            // Rule 9: Greek
+            0x0370..=0x03FF | 0x1F00..=0x1FFF => "grek".to_owned(),
+            // Rule 10: Cyrillic
+            0x0400..=0x052F | 0x2DE0..=0x2DFF | 0xA640..=0xA69F => "cyrl".to_owned(),
+            // Rule 11: Hebrew
+            0x0590..=0x05FF => "hebr".to_owned(),
+            // Rule 12: Arabic
+            0x0600..=0x06FF
+            | 0x0750..=0x077F
+            | 0x0870..=0x08FF
+            | 0xFB50..=0xFDFF
+            | 0xFE70..=0xFEFF => "arab".to_owned(),
+            // Rule 13: Devanagari
+            0x0900..=0x097F | 0x1CD0..=0x1CFF | 0xA8E0..=0xA8FF | 0x11B00..=0x11B5F => {
+                "deva".to_owned()
+            }
+            // Rule 14: Other Indic scripts
+            0x0980..=0x09FF => "beng".to_owned(),
+            0x0A00..=0x0A7F => "guru".to_owned(),
+            0x0A80..=0x0AFF => "gujr".to_owned(),
+            0x0B00..=0x0B7F => "orya".to_owned(),
+            0x0B80..=0x0BFF | 0x11FC0..=0x11FFF => "taml".to_owned(),
+            0x0C00..=0x0C7F => "telu".to_owned(),
+            0x0C80..=0x0CFF => "knda".to_owned(),
+            0x0D00..=0x0D7F => "mlym".to_owned(),
+            0x0D80..=0x0DFF | 0x111E0..=0x111FF => "sinh".to_owned(),
+            // Rule 15: Southeast Asian scripts
+            0x0E00..=0x0E7F => "thai".to_owned(),
+            0x0E80..=0x0EFF => "laoo".to_owned(),
+            0x0F00..=0x0FFF => "tibt".to_owned(),
+            0x1000..=0x109F | 0xA9E0..=0xA9FF | 0xAA60..=0xAA7F => "mymr".to_owned(),
+            0x1780..=0x17FF | 0x19E0..=0x19FF => "khmr".to_owned(),
+            // Rule 16: African scripts
+            0x07C0..=0x07FF => "nkoo".to_owned(),
+            0x1200..=0x139F | 0x2D80..=0x2DDF | 0xAB00..=0xAB2F | 0x1E7E0..=0x1E7FF => {
+                "ethi".to_owned()
+            }
+            0x2D30..=0x2D7F => "tfng".to_owned(),
+            0xA500..=0xA63F => "vaii".to_owned(),
+            0x1E900..=0x1E95F => "adlm".to_owned(),
+            // Rule 17: Punctuation & Symbols
             0x2000..=0x2BFF | 0x2E00..=0x2E7F => "punct-symbols".to_owned(),
+            // Rule 18: Hiragana
             0x3040..=0x309F => "hrkt-hiragana".to_owned(),
+            // Rule 19: Katakana
             0x30A0..=0x30FF => "hrkt-katakana".to_owned(),
+            // Rule 20: Hangul
             0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF => {
                 format!("hang-u{:04x}", cp & !0xFF)
             }
+            // Rule 21: Han
             0x3400..=0x4DBF | 0x4E00..=0x9FFF => format!("hani-u{:04x}", cp & !0xFF),
+            // Rule 22: Private Use Area
             0xE000..=0xF8FF => format!("pua-u{:04x}", cp & !0xFF),
-            0x1F000..=0x1FFFF => "symbols-supp".to_owned(),
             0xF0000..=0x10FFFF => format!("pua-u{:05x}", cp & !0xFF),
-            _ => match infer_script_from_cp(cp).or(glyph.script.as_deref()) {
+            // Rule 23: Supplementary Symbols
+            0x1F000..=0x1FFFF => "symbols-supp".to_owned(),
+            // Rules 27-29: Unlisted encoded scalars fall through to explicit/inferred script
+            _ => match glyph.script.as_deref().or_else(|| infer_script_from_cp(cp)) {
                 Some("latn") => "latn-ext".to_owned(),
                 Some(other) => sanitize_shard(other),
                 None => "other".to_owned(),

@@ -2749,7 +2749,7 @@
         {
           "description": "Group large CJK sets into 256-codepoint Unicode block shards.",
           "type": "string",
-          "const": "unicode256"
+          "const": "unicode_256"
         },
         {
           "description": "Write one deterministic shard per glyph (ideal for small icon fonts).",

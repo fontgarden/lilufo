@@ -1,0 +1,130 @@
+{
+  "description": "Normative conformance vectors for lilufo spec §6.2 glyph shard routing (all 29 priority rules + per_glyph and unicode_256 policies + unencoded script-suffix inference)",
+  "cases": [
+    {"id": "policy_per_glyph_basic", "policy": "per_glyph", "name": "arrow-right", "unicodes": ["U+E001"], "expected": "arrow-right"},
+    {"id": "policy_per_glyph_uppercase_sanitized", "policy": "per_glyph", "name": "Icon.Home_24", "unicodes": ["U+E002"], "expected": "icon-home-24"},
+    {"id": "policy_per_glyph_notdef", "policy": "per_glyph", "name": ".notdef", "expected": "-notdef"},
+
+    {"id": "rule01_notdef", "name": ".notdef", "expected": "base"},
+    {"id": "rule01_space", "name": "space", "unicodes": ["U+0020"], "expected": "base"},
+    {"id": "rule01_nbspace", "name": "nbspace", "unicodes": ["U+00A0"], "expected": "base"},
+    {"id": "rule01_separator_cat", "name": "emquad", "unicodes": ["U+2000"], "category": "separator", "expected": "base"},
+
+    {"id": "rule02_non_export", "name": "helper_arch", "export": false, "expected": "parts"},
+    {"id": "rule02_part_prefix", "name": "_part.serif", "expected": "parts"},
+    {"id": "rule02_stroke_prefix", "name": "_stroke.hook", "expected": "parts"},
+    {"id": "rule02_part_category", "name": "radical_water", "category": "part", "expected": "parts"},
+
+    {"id": "rule03_mark_category", "name": "acutecomb", "unicodes": ["U+0301"], "category": "mark", "expected": "marks"},
+    {"id": "rule03_mark_category_overrides_script", "name": "fatha-ar", "unicodes": ["U+064E"], "category": "mark", "script": "arab", "expected": "marks"},
+
+    {"id": "rule04_unicode_256_cjk", "policy": "unicode_256", "name": "uni4E2D", "unicodes": ["U+4E2D"], "expected": "u4e00"},
+    {"id": "rule04_unicode_256_below_3400_uses_block", "policy": "unicode_256", "name": "A", "unicodes": ["U+0041"], "expected": "latn-ascii"},
+
+    {"id": "rule05_c0_control", "name": "CR", "unicodes": ["U+000D"], "expected": "base"},
+    {"id": "rule05_c1_control", "name": "DEL", "unicodes": ["U+007F"], "expected": "base"},
+
+    {"id": "rule06_ascii_letter", "name": "A", "unicodes": ["U+0041"], "expected": "latn-ascii"},
+    {"id": "rule06_ascii_tilde", "name": "asciitilde", "unicodes": ["U+007E"], "expected": "latn-ascii"},
+
+    {"id": "rule07_latin_1_supp", "name": "Agrave", "unicodes": ["U+00C0"], "expected": "latn-ext"},
+    {"id": "rule07_latin_ext_add", "name": "Aacute_below", "unicodes": ["U+1E00"], "expected": "latn-ext"},
+    {"id": "rule07_latin_ext_d", "name": "uniA720", "unicodes": ["U+A720"], "expected": "latn-ext"},
+    {"id": "rule07_latin_ligature_fb01", "name": "fi", "unicodes": ["U+FB01"], "expected": "latn-ext"},
+
+    {"id": "rule08_combining_diacritic", "name": "gravecomb", "unicodes": ["U+0300"], "expected": "marks"},
+    {"id": "rule08_combining_symbols_beats_rule17", "name": "uni20D0", "unicodes": ["U+20D0"], "expected": "marks"},
+    {"id": "rule08_combining_half_marks", "name": "uniFE20", "unicodes": ["U+FE20"], "expected": "marks"},
+
+    {"id": "rule09_greek_basic", "name": "Alpha", "unicodes": ["U+0391"], "expected": "grek"},
+    {"id": "rule09_greek_ext_overrides_conflicting_script", "name": "uni1F00", "unicodes": ["U+1F00"], "script": "latn", "expected": "grek"},
+
+    {"id": "rule10_cyrillic_basic", "name": "A-cy", "unicodes": ["U+0410"], "expected": "cyrl"},
+    {"id": "rule10_cyrillic_ext_b", "name": "uniA640", "unicodes": ["U+A640"], "script": "latn", "expected": "cyrl"},
+
+    {"id": "rule11_hebrew", "name": "alef-hb", "unicodes": ["U+05D0"], "script": "latn", "expected": "hebr"},
+
+    {"id": "rule12_arabic_basic", "name": "alef-ar", "unicodes": ["U+0627"], "expected": "arab"},
+    {"id": "rule12_arabic_ext_b", "name": "uni0870", "unicodes": ["U+0870"], "script": "latn", "expected": "arab"},
+    {"id": "rule12_arabic_pres_b", "name": "uniFE8D", "unicodes": ["U+FE8D"], "expected": "arab"},
+
+    {"id": "rule13_deva_basic", "name": "ka-deva", "unicodes": ["U+0915"], "expected": "deva"},
+    {"id": "rule13_deva_ext_a", "name": "uni11B00", "unicodes": ["U+11B00"], "script": "latn", "expected": "deva"},
+
+    {"id": "rule14_bengali", "name": "ka-beng", "unicodes": ["U+0995"], "expected": "beng"},
+    {"id": "rule14_gurmukhi", "name": "ka-guru", "unicodes": ["U+0A15"], "expected": "guru"},
+    {"id": "rule14_gujarati", "name": "ka-gujr", "unicodes": ["U+0A95"], "expected": "gujr"},
+    {"id": "rule14_oriya", "name": "ka-orya", "unicodes": ["U+0B15"], "expected": "orya"},
+    {"id": "rule14_tamil_basic", "name": "ka-taml", "unicodes": ["U+0B95"], "expected": "taml"},
+    {"id": "rule14_tamil_supp", "name": "uni11FC0", "unicodes": ["U+11FC0"], "script": "latn", "expected": "taml"},
+    {"id": "rule14_telugu", "name": "ka-telu", "unicodes": ["U+0C15"], "expected": "telu"},
+    {"id": "rule14_kannada", "name": "ka-knda", "unicodes": ["U+0C95"], "expected": "knda"},
+    {"id": "rule14_malayalam", "name": "ka-mlym", "unicodes": ["U+0D15"], "expected": "mlym"},
+    {"id": "rule14_sinhala_basic", "name": "ka-sinh", "unicodes": ["U+0D9A"], "expected": "sinh"},
+    {"id": "rule14_sinhala_archaic_numbers", "name": "uni111E1", "unicodes": ["U+111E1"], "script": "latn", "expected": "sinh"},
+
+    {"id": "rule15_thai", "name": "kokai-thai", "unicodes": ["U+0E01"], "expected": "thai"},
+    {"id": "rule15_lao", "name": "ko-laoo", "unicodes": ["U+0E81"], "expected": "laoo"},
+    {"id": "rule15_tibetan", "name": "ka-tibt", "unicodes": ["U+0F40"], "expected": "tibt"},
+    {"id": "rule15_myanmar_basic", "name": "ka-mymr", "unicodes": ["U+1000"], "expected": "mymr"},
+    {"id": "rule15_myanmar_ext_b", "name": "uniA9E0", "unicodes": ["U+A9E0"], "script": "latn", "expected": "mymr"},
+    {"id": "rule15_myanmar_ext_a", "name": "uniAA60", "unicodes": ["U+AA60"], "expected": "mymr"},
+    {"id": "rule15_khmer_basic", "name": "ka-khmr", "unicodes": ["U+1780"], "expected": "khmr"},
+    {"id": "rule15_khmer_symbols", "name": "uni19E0", "unicodes": ["U+19E0"], "script": "latn", "expected": "khmr"},
+
+    {"id": "rule16_nkoo", "name": "uni07C0", "unicodes": ["U+07C0"], "script": "latn", "expected": "nkoo"},
+    {"id": "rule16_ethiopic_basic", "name": "uni1200", "unicodes": ["U+1200"], "expected": "ethi"},
+    {"id": "rule16_ethiopic_ext", "name": "uni2D80", "unicodes": ["U+2D80"], "script": "latn", "expected": "ethi"},
+    {"id": "rule16_ethiopic_ext_a", "name": "uniAB01", "unicodes": ["U+AB01"], "expected": "ethi"},
+    {"id": "rule16_ethiopic_ext_b", "name": "uni1E7E0", "unicodes": ["U+1E7E0"], "expected": "ethi"},
+    {"id": "rule16_tifinagh", "name": "uni2D30", "unicodes": ["U+2D30"], "script": "latn", "expected": "tfng"},
+    {"id": "rule16_vai", "name": "uniA500", "unicodes": ["U+A500"], "script": "latn", "expected": "vaii"},
+    {"id": "rule16_adlam", "name": "uni1E900", "unicodes": ["U+1E900"], "script": "latn", "expected": "adlm"},
+
+    {"id": "rule17_general_punct", "name": "emdash", "unicodes": ["U+2014"], "expected": "punct-symbols"},
+    {"id": "rule17_supp_punct", "name": "uni2E00", "unicodes": ["U+2E00"], "expected": "punct-symbols"},
+
+    {"id": "rule18_hiragana", "name": "a-hira", "unicodes": ["U+3042"], "expected": "hrkt-hiragana"},
+    {"id": "rule19_katakana", "name": "a-kata", "unicodes": ["U+30A2"], "expected": "hrkt-katakana"},
+
+    {"id": "rule20_hangul_jamo", "name": "uni1100", "unicodes": ["U+1100"], "expected": "hang-u1100"},
+    {"id": "rule20_hangul_syllable", "name": "uniAC00", "unicodes": ["U+AC00"], "expected": "hang-uac00"},
+
+    {"id": "rule21_han_ext_a", "name": "uni3400", "unicodes": ["U+3400"], "expected": "hani-u3400"},
+    {"id": "rule21_han_unified", "name": "uni4E2D", "unicodes": ["U+4E2D"], "expected": "hani-u4e00"},
+
+    {"id": "rule22_pua_bmp", "name": "icon_home", "unicodes": ["U+E01D"], "expected": "pua-ue000"},
+    {"id": "rule22_pua_supp", "name": "supp_pua", "unicodes": ["U+F0123"], "expected": "pua-uf0100"},
+
+    {"id": "rule23_symbols_supp", "name": "u1F600", "unicodes": ["U+1F600"], "expected": "symbols-supp"},
+
+    {"id": "rule24_unencoded_arab_init", "name": "beh-ar.init", "expected": "arab-forms"},
+    {"id": "rule24_unencoded_persian_medi", "name": "pe-persian.medi", "expected": "arab-forms"},
+    {"id": "rule24_unencoded_urdu_fina", "name": "teh-urdu.fina", "expected": "arab-forms"},
+    {"id": "rule24_unencoded_deva_half", "name": "ka-deva.half", "expected": "deva-forms"},
+    {"id": "rule24_unencoded_dv_prefix_cjct", "name": "dvKa.cjct", "expected": "deva-forms"},
+    {"id": "rule24_unencoded_nkoo_init", "name": "ba-nkoo.init", "expected": "nkoo-forms"},
+    {"id": "rule24_unencoded_adlm_isol", "name": "alif-adlm.isol", "expected": "adlm-forms"},
+
+    {"id": "rule25_unencoded_liga_underscore_latn", "name": "f_f_i", "script": "latn", "expected": "latn-ligas"},
+    {"id": "rule25_unencoded_liga_suffix_arab", "name": "lamalef-ar.liga", "expected": "arab-ligas"},
+    {"id": "rule25_unencoded_liga_underscore_tfng", "name": "ya_yb-tfng", "expected": "tfng-ligas"},
+
+    {"id": "rule26_unencoded_sc_latn", "name": "a.sc", "script": "latn", "expected": "latn-alts"},
+    {"id": "rule26_unencoded_ss01_cyrl_word", "name": "Acyrillic.ss01", "expected": "cyrl-alts"},
+    {"id": "rule26_unencoded_locl_greek_word", "name": "Alpha-greek.loclGRK", "expected": "grek-alts"},
+    {"id": "rule26_unencoded_cv02_vaii", "name": "ee-vaii.cv02", "expected": "vaii-alts"},
+
+    {"id": "rule27_unlisted_encoded_latn_script", "name": "custom_latn", "unicodes": ["U+1D400"], "script": "latn", "expected": "latn-ext"},
+    {"id": "rule27_unencoded_latn_script", "name": "a_custom", "script": "latn", "expected": "latn-ligas"},
+    {"id": "rule27_unencoded_plain_latn", "name": "longs", "script": "latn", "expected": "latn-ext"},
+
+    {"id": "rule28_unlisted_encoded_armenian_inferred", "name": "Ayb-armn", "unicodes": ["U+0531"], "expected": "armn"},
+    {"id": "rule28_unlisted_encoded_georgian_inferred", "name": "An-geor", "unicodes": ["U+10D0"], "expected": "geor"},
+    {"id": "rule28_unencoded_explicit_script", "name": "special_syriac", "name_note": "explicit script without underscore", "expected": "syrc-ligas", "script": "syrc"},
+    {"id": "rule28_unencoded_plain_explicit_script", "name": "alaph", "script": "syrc", "expected": "syrc"},
+
+    {"id": "rule29_fallback_unencoded", "name": "mysteryglyph", "expected": "other"},
+    {"id": "rule29_fallback_unlisted_encoded", "name": "uni10000", "unicodes": ["U+10000"], "expected": "other"}
+  ]
+}

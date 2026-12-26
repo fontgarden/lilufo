@@ -12,6 +12,7 @@ pub mod export_ufo;
 pub mod io;
 pub mod model;
 pub mod ops_apply;
+pub mod stroke;
 pub mod validate;
 pub mod verify;
 
@@ -30,6 +31,10 @@ pub use io::{
 };
 pub use model::{Document, EditBatch, EditOp};
 pub use ops_apply::{ApplyOptions, apply_ops};
+pub use stroke::{
+    StrokeExpandOptions, bezpath_to_contours, contours_topology_signature,
+    expand_and_merge_strokes, expand_stroke, expand_stroked_glyph_masters, split_subpaths,
+};
 pub use validate::{Diagnostic, GridStats, Severity, ValidationReport, validate};
 pub use verify::{
     BaselineMismatch, BaselineVerifyReport, ShapingCaptureRequest, VerifyOptions,
@@ -2618,6 +2623,34 @@ mod tests {
         assert!(
             glif.contains("type=\"move\""),
             "stroked open contour exported as UFO open path: {glif}"
+        );
+
+        // Compilation lowering (`export_designspace`, `bake_hoi == true`) expands stroked
+        // centerlines into closed filled UFO contours while keeping `EvaluatedGlyph::to_expanded_bezpath`
+        // consistent.
+        let expanded_bez = at_default.to_expanded_bezpath(true);
+        assert!(
+            !expanded_bez.elements().is_empty(),
+            "to_expanded_bezpath produces non-empty closed geometry"
+        );
+        let tmp_compile = tempfile::tempdir().expect("tempdir");
+        let compiled_export =
+            export_designspace(&reparsed, None, tmp_compile.path()).expect("export_designspace");
+        let compiled_glif = std::fs::read_to_string(
+            tmp_compile
+                .path()
+                .join(&compiled_export.sources[0].filename)
+                .join("glyphs")
+                .join("o.glif"),
+        )
+        .expect("compiled o.glif written");
+        assert!(
+            !compiled_glif.contains("type=\"move\""),
+            "compilation lowering must expand stroked open contours into closed outlines: {compiled_glif}"
+        );
+        assert!(
+            compiled_glif.contains("<contour "),
+            "compilation lowering must emit closed contours: {compiled_glif}"
         );
         let _ = std::fs::remove_dir_all(&tmp);
     }

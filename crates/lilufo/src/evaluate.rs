@@ -868,7 +868,7 @@ pub(crate) fn evaluate_glyph_at_effective(
     evaluate_glyph_at_effective_with_stroke(glyph, axes, None, query, apply_hoi)
 }
 
-fn evaluate_glyph_at_effective_with_stroke(
+pub(crate) fn evaluate_glyph_at_effective_with_stroke(
     glyph: &Glyph,
     axes: Option<&AxesDocument>,
     style_stroke: Option<&ResolvedStroke>,

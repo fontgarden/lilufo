@@ -3,7 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use lilufo::evaluate::evaluate_glyph;
-use lilufo::io::load_path;
+use lilufo::io::{load_path, shard_for_glyph};
+use lilufo::model::{Glyph, GlyphStatus, LocationSpec, OriginSample, ShardingPolicy};
 use lilufo::validate::{Severity, validate};
 use serde::Deserialize;
 
@@ -108,5 +109,88 @@ fn conformance_golden_hoi_evaluation_vectors_match() {
                 vec_case.id
             );
         }
+    }
+}
+
+#[derive(Deserialize)]
+struct ShardRoutingSuite {
+    cases: Vec<ShardRoutingCase>,
+}
+
+#[derive(Deserialize)]
+struct ShardRoutingCase {
+    id: String,
+    #[serde(default)]
+    policy: ShardingPolicy,
+    name: String,
+    #[serde(default)]
+    unicodes: Vec<String>,
+    #[serde(default)]
+    script: Option<String>,
+    #[serde(default)]
+    category: Option<String>,
+    #[serde(default = "default_true")]
+    export: bool,
+    expected: String,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[test]
+fn conformance_golden_shard_routing_matches_spec_6_2() {
+    let root = repo_root();
+    let text = fs::read_to_string(root.join("conformance/golden/shard-routing.json"))
+        .expect("read golden shard-routing.json");
+    let suite: ShardRoutingSuite = serde_json::from_str(&text).expect("parse shard-routing.json");
+    assert!(
+        suite.cases.len() >= 50,
+        "expected comprehensive shard-routing vectors"
+    );
+
+    for case in &suite.cases {
+        let glyph = Glyph {
+            unicodes: case.unicodes.clone(),
+            variation_sequences: vec![],
+            production_name: None,
+            script: case.script.clone(),
+            category: case.category.clone(),
+            opentype_category: None,
+            export: case.export,
+            sort_key: None,
+            status: GlyphStatus::Draft,
+            mark_color: None,
+            note: None,
+            local_axes: vec![],
+            origin: OriginSample {
+                at: LocationSpec::Coords(BTreeMap::new()),
+                sha256: None,
+                width: 500.0,
+                lsb_expr: None,
+                rsb_expr: None,
+                v_advance: None,
+                v_origin: None,
+                tsb_expr: None,
+                bsb_expr: None,
+                anchors: BTreeMap::new(),
+                components: vec![],
+                construction: None,
+                contours: vec![],
+                extensions: BTreeMap::new(),
+            },
+            samples: vec![],
+            trajectories: vec![],
+            variants: vec![],
+            evidence: vec![],
+            proposals: BTreeMap::new(),
+            extensions: BTreeMap::new(),
+        };
+        let actual = shard_for_glyph(&case.name, &glyph, case.policy);
+        assert_eq!(
+            actual, case.expected,
+            "shard-routing case {:?} (name={:?}, unicodes={:?}, script={:?}, category={:?}, export={}, policy={:?})",
+            case.id, case.name, case.unicodes, case.script, case.category, case.export, case.policy
+        );
     }
 }

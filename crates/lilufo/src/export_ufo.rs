@@ -10,9 +10,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::evaluate::{
-    EvaluatedGlyph, NormalizedLoc, collect_target_positions, compute_master_supports,
-    enforce_trajectory_joins, evaluate_glyph_at_effective, evaluate_glyph_with_options,
-    evaluate_kerning, missing_orthogonal_brackets, normalize_location, support_scalar,
+    ContourRows, EvaluatedGlyph, NormalizedLoc, collect_target_positions, compute_master_supports,
+    enforce_trajectory_joins, evaluate_glyph_at_effective, evaluate_glyph_at_effective_with_stroke,
+    evaluate_glyph_with_options, evaluate_kerning, evaluate_style_stroke,
+    missing_orthogonal_brackets, normalize_location, support_scalar,
 };
 use crate::model::axes::tent_scalar;
 use crate::model::hoi::{
@@ -26,6 +27,7 @@ use crate::model::{
     SampleInterpolation, Segment, SmoothKind, StatTable, StyleInfo, StyleMetricSample,
     VarcComponent, Winding,
 };
+use crate::stroke::expand_stroked_glyph_masters;
 
 /// Unique key for an `avar` v2 HOI span: `(axis, a0_milli, a1_milli, timing_json, trig_sweep_mdeg)`.
 /// `trig_sweep_mdeg` is `None` for monomial/Bernstein spans and `Some(millidegrees)` for trigonometric arcs.
@@ -332,6 +334,21 @@ fn export_designspace_inner(
     for (midx, ms) in style_info.metric_samples.iter().enumerate() {
         let loc = ms.at.resolve(axes)?;
         push_loc(format!("MetricSample{midx}"), loc, None, true);
+    }
+    // During compilation lowering (`bake_hoi`), also collect style-level `stroke_samples`
+    // locations when any glyph inherits `style.default_stroke`.
+    if bake_hoi
+        && glyphs.values().any(|g| {
+            g.origin
+                .contours
+                .iter()
+                .any(|c| c.stroke.as_ref().is_some_and(|s| s.inherit))
+        })
+    {
+        for (sidx, ss) in style_info.stroke_samples.iter().enumerate() {
+            let loc = ss.at.resolve(axes)?;
+            push_loc(format!("StrokeSample{sidx}"), loc, None, true);
+        }
     }
 
     // Automatically add missing orthogonal axis-default supports (e.g., normal-width Bold/Black).
@@ -920,6 +937,76 @@ fn export_designspace_inner(
     // bidi-aware KernFeatureWriter emits proper LTR + RTL GPOS kern lookups together.
     let merged_kerning = merge_horizontal_kerning(kerning_map);
 
+    // During compilation lowering (`bake_hoi == true`), pre-expand stroked glyphs across all
+    // participating masters so OpenType compilers receive closed filled contours with guaranteed
+    // cross-master topology compatibility. Interactive master exports (`bake_hoi == false`)
+    // preserve live unexpanded centerline contours untouched.
+    let mut expanded_strokes: BTreeMap<(usize, String), (Vec<Contour>, ContourRows)> =
+        BTreeMap::new();
+    if bake_hoi {
+        let mut eval_doc = doc.clone();
+        eval_doc.axes = axes.cloned();
+        eval_doc.styles.clear();
+        eval_doc.style = Some(style_info.clone());
+        eval_doc.glyphs = export_glyphs.clone();
+        let has_authored_avar2 = doc.axes.as_ref().is_some_and(|a| !a.avar2.is_empty())
+            || axes.is_some_and(|a| !a.avar2.is_empty());
+
+        for gname in &glyph_order {
+            let Some(glyph) = export_glyphs.get(gname) else {
+                continue;
+            };
+            if !glyph.origin.contours.iter().any(|c| c.stroke.is_some()) {
+                continue;
+            }
+            let mut master_indices: Vec<usize> = Vec::new();
+            let mut evals: Vec<EvaluatedGlyph> = Vec::new();
+            for (idx, entry) in master_locs.iter().enumerate() {
+                let is_sparse_master = idx > 0
+                    && entry.poly_override.is_none()
+                    && !full_master_keys.contains(&entry.base_key);
+                if is_sparse_master
+                    && !sparse_glyphs_by_loc
+                        .get(&entry.base_key)
+                        .is_some_and(|set| set.contains(gname))
+                {
+                    continue;
+                }
+                let eval = if let Some(poly) = entry.poly_override.as_ref() {
+                    evaluate_hoi_override_master(&eval_doc, gname, glyph, &default_loc, poly)?
+                } else {
+                    let filtered_opt = filter_avar2_trajectories_for_loc(
+                        glyph,
+                        axes,
+                        &entry.loc,
+                        avar2_handled_trajs.get(gname),
+                    );
+                    let eval_glyph = filtered_opt.as_ref().unwrap_or(glyph);
+                    if has_authored_avar2 || filtered_opt.is_some() {
+                        let style_stroke = evaluate_style_stroke(style_info, axes, &entry.loc)?;
+                        evaluate_glyph_at_effective_with_stroke(
+                            eval_glyph,
+                            axes,
+                            style_stroke.as_ref(),
+                            &entry.loc,
+                            true,
+                        )?
+                    } else {
+                        evaluate_glyph_with_options(&eval_doc, None, gname, &entry.loc, true)?
+                    }
+                };
+                master_indices.push(idx);
+                evals.push(eval);
+            }
+            if evals.iter().any(EvaluatedGlyph::has_stroked_contours) {
+                let expanded_list = expand_stroked_glyph_masters(&evals);
+                for (m_idx, exp) in master_indices.into_iter().zip(expanded_list) {
+                    expanded_strokes.insert((m_idx, gname.clone()), exp);
+                }
+            }
+        }
+    }
+
     // 3. Emit each master UFO directory (full or sparse).
     let family_name = doc.font.family_name.primary();
     let family_slug = sanitize_filename(family_name);
@@ -956,6 +1043,8 @@ fn export_designspace_inner(
                 sparse_glyphs,
                 &export_glyphs,
                 &avar2_handled_trajs,
+                idx,
+                &expanded_strokes,
                 bake_hoi,
                 &ufo_dir,
             )?;
@@ -975,6 +1064,8 @@ fn export_designspace_inner(
                 &skip_export,
                 &merged_kerning,
                 kerning_map,
+                idx,
+                &expanded_strokes,
                 bake_hoi,
                 &ufo_dir,
             )?;
@@ -1593,6 +1684,8 @@ fn write_sparse_master_ufo(
     sparse_glyphs: &BTreeSet<String>,
     glyphs: &BTreeMap<String, Glyph>,
     avar2_handled_trajs: &BTreeMap<String, BTreeSet<String>>,
+    master_idx: usize,
+    expanded_strokes: &BTreeMap<(usize, String), (Vec<Contour>, ContourRows)>,
     bake_hoi: bool,
     ufo_dir: &Path,
 ) -> Result<(), String> {
@@ -1648,13 +1741,21 @@ fn write_sparse_master_ufo(
         );
         let eval_glyph = filtered_opt.as_ref().unwrap_or(glyph);
         let eval = if has_authored_avar2 || filtered_opt.is_some() {
-            evaluate_glyph_at_effective(eval_glyph, active_axes, user_loc, bake_hoi)?
+            let style_stroke = evaluate_style_stroke(style_info, active_axes, user_loc)?;
+            evaluate_glyph_at_effective_with_stroke(
+                eval_glyph,
+                active_axes,
+                style_stroke.as_ref(),
+                user_loc,
+                bake_hoi,
+            )?
         } else {
             evaluate_glyph_with_options(&eval_doc, None, gname, user_loc, bake_hoi)?
         };
         let fname = unique_glif_filename(gname, &mut used_filenames);
         let mark_rgba = resolve_mark_color_rgba(glyph, active_axes, user_loc);
-        let glif_xml = render_glif(gname, glyph, &eval, mark_rgba.as_deref());
+        let expanded_override = expanded_strokes.get(&(master_idx, gname.clone()));
+        let glif_xml = render_glif(gname, glyph, &eval, mark_rgba.as_deref(), expanded_override);
         fs::write(glyphs_dir.join(&fname), glif_xml).map_err(|e| e.to_string())?;
         contents.insert(gname.clone(), fname);
     }
@@ -1684,6 +1785,8 @@ fn write_master_ufo(
     skip_export: &[String],
     kerning: &KerningTable,
     all_kerning: &BTreeMap<String, KerningTable>,
+    master_idx: usize,
+    expanded_strokes: &BTreeMap<(usize, String), (Vec<Contour>, ContourRows)>,
     bake_hoi: bool,
     ufo_dir: &Path,
 ) -> Result<(), String> {
@@ -1790,14 +1893,22 @@ fn write_master_ufo(
             {
                 // H1 fix: when DesignSpace exports `<mappings>` for authored `avar2`, masters live in
                 // already-mapped post-coupling designspace so evaluate directly without re-applying avar2.
-                evaluate_glyph_at_effective(eval_glyph, active_axes, user_loc, bake_hoi)?
+                let style_stroke = evaluate_style_stroke(style_info, active_axes, user_loc)?;
+                evaluate_glyph_at_effective_with_stroke(
+                    eval_glyph,
+                    active_axes,
+                    style_stroke.as_ref(),
+                    user_loc,
+                    bake_hoi,
+                )?
             } else {
                 evaluate_glyph_with_options(&eval_doc, None, gname, user_loc, bake_hoi)?
             }
         };
         let fname = unique_glif_filename(gname, &mut used_filenames);
         let mark_rgba = resolve_mark_color_rgba(glyph, active_axes, user_loc);
-        let glif_xml = render_glif(gname, glyph, &eval, mark_rgba.as_deref());
+        let expanded_override = expanded_strokes.get(&(master_idx, gname.clone()));
+        let glif_xml = render_glif(gname, glyph, &eval, mark_rgba.as_deref(), expanded_override);
         fs::write(glyphs_dir.join(&fname), glif_xml).map_err(|e| e.to_string())?;
         contents.insert(gname.clone(), fname);
     }
@@ -3302,10 +3413,7 @@ fn resolve_mark_color_rgba(
             return hex_to_ufo_mark_color(trimmed);
         }
     }
-    glyph
-        .mark_color
-        .as_deref()
-        .and_then(hex_to_ufo_mark_color)
+    glyph.mark_color.as_deref().and_then(hex_to_ufo_mark_color)
 }
 
 fn render_glif(
@@ -3313,6 +3421,7 @@ fn render_glif(
     glyph: &Glyph,
     eval: &EvaluatedGlyph,
     mark_color_rgba: Option<&str>,
+    expanded_override: Option<&(Vec<Contour>, ContourRows)>,
 ) -> String {
     let mut out = String::new();
     out.push_str("<?xml version='1.0' encoding='UTF-8'?>\n");
@@ -3347,21 +3456,35 @@ fn render_glif(
         ));
     }
 
-    if !eval.components.is_empty() || !glyph.origin.contours.is_empty() {
+    let has_outline = if let Some((exp_contours, _)) = expanded_override {
+        !eval.components.is_empty() || !exp_contours.is_empty()
+    } else {
+        !eval.components.is_empty() || !glyph.origin.contours.is_empty()
+    };
+
+    if has_outline {
         out.push_str("  <outline>\n");
         for comp in &eval.components {
             render_glif_component(&mut out, comp);
         }
-        for contour in &glyph.origin.contours {
-            // Unstroked open contours are non-exporting helper/skeleton geometry per spec §7.2;
-            // stroked open contours carry live artwork and export as UFO open contours (`type="move"`).
-            if contour.stroke.is_none()
-                && (contour.role == ContourRole::Open || contour.winding == Winding::Open)
-            {
-                continue;
+        if let Some((exp_contours, exp_rows)) = expanded_override {
+            for contour in exp_contours {
+                if let Some(rows) = exp_rows.get(&contour.id) {
+                    render_glif_contour(&mut out, contour, rows);
+                }
             }
-            if let Some(rows) = eval.contour_rows.get(&contour.id) {
-                render_glif_contour(&mut out, contour, rows);
+        } else {
+            for contour in &glyph.origin.contours {
+                // Unstroked open contours are non-exporting helper/skeleton geometry per spec §7.2;
+                // stroked open contours carry live artwork and export as UFO open contours (`type="move"`).
+                if contour.stroke.is_none()
+                    && (contour.role == ContourRole::Open || contour.winding == Winding::Open)
+                {
+                    continue;
+                }
+                if let Some(rows) = eval.contour_rows.get(&contour.id) {
+                    render_glif_contour(&mut out, contour, rows);
+                }
             }
         }
         out.push_str("  </outline>\n");

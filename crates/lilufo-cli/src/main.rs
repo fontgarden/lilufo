@@ -242,12 +242,9 @@ fn run(cli: Cli) -> Result<(), String> {
             stamp_hashes(&mut doc)?;
             if path.is_dir() {
                 if check {
-                    let tmp = std::env::temp_dir()
-                        .join(format!("lilufo-fmt-check-{}", std::process::id()));
-                    let _ = fs::remove_dir_all(&tmp);
-                    save_dir(&doc, &tmp)?;
-                    let diff = dirs_differ(&path, &tmp)?;
-                    let _ = fs::remove_dir_all(&tmp);
+                    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+                    save_dir(&doc, tmp.path())?;
+                    let diff = dirs_differ(&path, tmp.path())?;
                     if diff {
                         return Err(format!("{} is not in canonical form", path.display()));
                     }
@@ -258,18 +255,17 @@ fn run(cli: Cli) -> Result<(), String> {
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("jsonl"))
             {
-                let tmp = std::env::temp_dir()
-                    .join(format!("lilufo-fmt-jsonl-{}.jsonl", std::process::id()));
-                save_jsonl(&doc, &tmp)?;
-                let formatted = fs::read_to_string(&tmp).map_err(|e| e.to_string())?;
-                let _ = fs::remove_file(&tmp);
                 if check {
+                    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+                    let tmp_file = tmp.path().join("formatted.jsonl");
+                    save_jsonl(&doc, &tmp_file)?;
+                    let formatted = fs::read_to_string(&tmp_file).map_err(|e| e.to_string())?;
                     let existing = fs::read_to_string(&path).map_err(|e| e.to_string())?;
                     if existing != formatted {
                         return Err(format!("{} is not in canonical form", path.display()));
                     }
                 } else {
-                    fs::write(&path, formatted).map_err(|e| e.to_string())?;
+                    save_jsonl(&doc, &path)?;
                 }
             } else {
                 let formatted = to_canonical_json(&doc)?;
@@ -399,19 +395,15 @@ fn run(cli: Cli) -> Result<(), String> {
                                out_ttf: &PathBuf,
                                ds_keep: Option<PathBuf>|
              -> Result<(), String> {
-                let tag = match m {
-                    HoiCompileMode::Avar2Polynomial => "avar2",
-                    HoiCompileMode::Avar2Basis => "avar2-basis",
-                    _ => "sampled",
+                let owned_tmp = if ds_keep.is_none() {
+                    Some(tempfile::tempdir().map_err(|e| e.to_string())?)
+                } else {
+                    None
                 };
-                let temp_dir = ds_keep.clone().unwrap_or_else(|| {
-                    std::env::temp_dir()
-                        .join(format!("lilufo-compile-{tag}-{}", std::process::id()))
-                });
-                if ds_keep.is_none() {
-                    let _ = fs::remove_dir_all(&temp_dir);
-                }
-                let report = export_designspace_with_mode(&doc, style.as_deref(), &temp_dir, m)?;
+                let temp_dir = ds_keep
+                    .as_deref()
+                    .unwrap_or_else(|| owned_tmp.as_ref().expect("tempdir").path());
+                let report = export_designspace_with_mode(&doc, style.as_deref(), temp_dir, m)?;
                 if let Some(parent) = out_ttf.parent()
                     && !parent.as_os_str().is_empty()
                 {
@@ -438,9 +430,7 @@ fn run(cli: Cli) -> Result<(), String> {
                         .status()
                         .map_err(|e| format!("failed to launch {}: {e}", fontc.display()))?
                 };
-                if ds_keep.is_none() {
-                    let _ = fs::remove_dir_all(&temp_dir);
-                }
+                drop(owned_tmp);
                 if !status.success() {
                     return Err(format!("compiler exited with status {status}"));
                 }

@@ -1,0 +1,29 @@
+[package]
+name = "lilufo-trace"
+description = "Specimen-to-lilufo outline tracing via img2bez and 4-panel Set-of-Mark pixel-diff IoU verification"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "lilufo-trace"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+clap.workspace = true
+img2bez.workspace = true
+kurbo.workspace = true
+lilufo.workspace = true
+png.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tiny-skia.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -12,8 +12,9 @@ use babelfont::convertors::fontir::{BabelfontIrSource, CompilationOptions};
 use babelfont::filters::{FontFilter as _, RetainGlyphs};
 use fontdrasil::coords::{DesignCoord, DesignLocation, UserCoord};
 use lilufo::evaluate::{
-    EvaluatedGlyph, NormalizedLoc, compute_master_supports, evaluate_glyph_with_options,
-    evaluate_kerning, missing_orthogonal_brackets, normalize_location, support_scalar,
+    ContourRows, EvaluatedGlyph, NormalizedLoc, compute_master_supports,
+    evaluate_glyph_with_options, evaluate_kerning, missing_orthogonal_brackets, normalize_location,
+    support_scalar,
 };
 use lilufo::model::hoi::{
     Trajectory, TrajectoryCurve, TrajectoryFrame, chord_to_world, circular_arc_bound_samples,
@@ -25,6 +26,7 @@ use lilufo::model::{
     Segment, SmoothKind, StyleInfo, StyleMetricSample, VarcComponent, Winding,
 };
 use lilufo::parse_codepoint;
+use lilufo::stroke::expand_stroked_glyph_masters;
 
 const UNDATED_SOURCE_CREATION_DATE: &str = "2000-01-01T00:00:00Z";
 
@@ -171,6 +173,17 @@ pub fn lilufo_to_babelfont(
     for (midx, ms) in style_info.metric_samples.iter().enumerate() {
         let loc = ms.at.resolve(active_axes)?;
         push_loc(format!("MetricSample{midx}"), loc, true);
+    }
+    if glyphs.values().any(|g| {
+        g.origin
+            .contours
+            .iter()
+            .any(|c| c.stroke.as_ref().is_some_and(|s| s.inherit))
+    }) {
+        for (sidx, ss) in style_info.stroke_samples.iter().enumerate() {
+            let loc = ss.at.resolve(active_axes)?;
+            push_loc(format!("StrokeSample{sidx}"), loc, true);
+        }
     }
 
     // Automatically add missing orthogonal axis-default brackets.
@@ -443,34 +456,89 @@ pub fn lilufo_to_babelfont(
             .collect();
         bf_glyph.category = convert_glyph_category(glyph);
 
-        for pm in &planned {
-            if pm.is_sparse {
-                let participates = sparse_glyphs_by_loc
-                    .get(&pm.base_key)
-                    .is_some_and(|set| set.contains(gname));
-                if !participates {
-                    continue;
+        let has_stroke = glyph.origin.contours.iter().any(|c| c.stroke.is_some());
+        if has_stroke {
+            let mut layer_entries: Vec<(&PlannedMaster, EvaluatedGlyph)> = Vec::new();
+            for pm in &planned {
+                if pm.is_sparse {
+                    let participates = sparse_glyphs_by_loc
+                        .get(&pm.base_key)
+                        .is_some_and(|set| set.contains(gname));
+                    if !participates {
+                        continue;
+                    }
                 }
                 let eval = evaluate_glyph_with_options(&eval_doc, None, gname, &pm.user_loc, true)?;
-                let mut layer = build_layer(
-                    glyph,
-                    &eval,
-                    format!("{}:{}", pm.id, gname),
-                    pm.label.clone(),
-                    babelfont::LayerType::AssociatedWithMaster(default_master_id.clone()),
-                )?;
-                layer.location = Some(pm.design_loc.clone());
-                bf_glyph.layers.push(layer);
+                layer_entries.push((pm, eval));
+            }
+            let evals: Vec<EvaluatedGlyph> = layer_entries.iter().map(|(_, e)| e.clone()).collect();
+            let expanded_list = if evals.iter().any(EvaluatedGlyph::has_stroked_contours) {
+                Some(expand_stroked_glyph_masters(&evals))
             } else {
-                let eval = evaluate_glyph_with_options(&eval_doc, None, gname, &pm.user_loc, true)?;
-                let layer = build_layer(
-                    glyph,
-                    &eval,
-                    pm.id.clone(),
-                    pm.label.clone(),
-                    babelfont::LayerType::DefaultForMaster(pm.id.clone()),
-                )?;
+                None
+            };
+            for (idx, (pm, eval)) in layer_entries.into_iter().enumerate() {
+                let (layer_id, master_type) = if pm.is_sparse {
+                    (
+                        format!("{}:{}", pm.id, gname),
+                        babelfont::LayerType::AssociatedWithMaster(default_master_id.clone()),
+                    )
+                } else {
+                    (
+                        pm.id.clone(),
+                        babelfont::LayerType::DefaultForMaster(pm.id.clone()),
+                    )
+                };
+                let mut layer = if let Some(ref exp_list) = expanded_list {
+                    let (ref exp_contours, ref exp_rows) = exp_list[idx];
+                    build_layer_from_contours(
+                        exp_contours,
+                        exp_rows,
+                        &eval,
+                        layer_id,
+                        pm.label.clone(),
+                        master_type,
+                    )?
+                } else {
+                    build_layer(glyph, &eval, layer_id, pm.label.clone(), master_type)?
+                };
+                if pm.is_sparse {
+                    layer.location = Some(pm.design_loc.clone());
+                }
                 bf_glyph.layers.push(layer);
+            }
+        } else {
+            for pm in &planned {
+                if pm.is_sparse {
+                    let participates = sparse_glyphs_by_loc
+                        .get(&pm.base_key)
+                        .is_some_and(|set| set.contains(gname));
+                    if !participates {
+                        continue;
+                    }
+                    let eval =
+                        evaluate_glyph_with_options(&eval_doc, None, gname, &pm.user_loc, true)?;
+                    let mut layer = build_layer(
+                        glyph,
+                        &eval,
+                        format!("{}:{}", pm.id, gname),
+                        pm.label.clone(),
+                        babelfont::LayerType::AssociatedWithMaster(default_master_id.clone()),
+                    )?;
+                    layer.location = Some(pm.design_loc.clone());
+                    bf_glyph.layers.push(layer);
+                } else {
+                    let eval =
+                        evaluate_glyph_with_options(&eval_doc, None, gname, &pm.user_loc, true)?;
+                    let layer = build_layer(
+                        glyph,
+                        &eval,
+                        pm.id.clone(),
+                        pm.label.clone(),
+                        babelfont::LayerType::DefaultForMaster(pm.id.clone()),
+                    )?;
+                    bf_glyph.layers.push(layer);
+                }
             }
         }
 
@@ -947,6 +1015,24 @@ fn build_layer(
     name: String,
     master: babelfont::LayerType,
 ) -> Result<babelfont::Layer, String> {
+    build_layer_from_contours(
+        &glyph.origin.contours,
+        &eval.contour_rows,
+        eval,
+        id,
+        name,
+        master,
+    )
+}
+
+fn build_layer_from_contours(
+    contours: &[Contour],
+    contour_rows: &ContourRows,
+    eval: &EvaluatedGlyph,
+    id: String,
+    name: String,
+    master: babelfont::LayerType,
+) -> Result<babelfont::Layer, String> {
     let mut layer = babelfont::Layer {
         id: Some(id),
         name: Some(name),
@@ -969,11 +1055,11 @@ fn build_layer(
             .push(babelfont::Shape::Component(convert_component(comp)));
     }
 
-    for contour in &glyph.origin.contours {
+    for contour in contours {
         if contour.role == ContourRole::Open || contour.winding == Winding::Open {
             continue;
         }
-        if let Some(rows) = eval.contour_rows.get(&contour.id)
+        if let Some(rows) = contour_rows.get(&contour.id)
             && let Some(path) = convert_contour(contour, rows)?
         {
             layer.shapes.push(babelfont::Shape::Path(path));
@@ -1786,6 +1872,142 @@ mod tests {
             assert!(
                 (got - want).abs() <= 3.0,
                 "bbox {axis_name} mismatch at wght=650, opsz=14: compiled={got:.2}, evaluated={want:.2}"
+            );
+        }
+    }
+
+    #[test]
+    fn compile_stroked_open_centerline_font_to_valid_ttf() {
+        let raw = r#"{
+  "font": {
+    "format": "lilufo",
+    "format_version": "0.1",
+    "family_name": "Stroked Icons",
+    "upm": 1024,
+    "sharding": "per_glyph",
+    "version": [1, 0],
+    "license": {"spdx": "Apache-2.0"}
+  },
+  "axes": {
+    "axes": [
+      {"tag": "opsz", "name": "Optical Size", "min": 12, "default": 16, "max": 24}
+    ]
+  },
+  "style": {
+    "name": "Regular",
+    "vertical_metrics": {
+      "typo_ascender": 768,
+      "typo_descender": -256,
+      "typo_line_gap": 0,
+      "win_ascent": 768,
+      "win_descent": 256,
+      "hhea_ascender": 768,
+      "hhea_descender": -256,
+      "hhea_line_gap": 0
+    },
+    "ascender": 768,
+    "descender": -256,
+    "cap_height": 768,
+    "x_height": 576,
+    "default_stroke": {
+      "width": 72,
+      "cap": "round",
+      "join": "round"
+    },
+    "stroke_samples": [
+      {"at": {"opsz": 12}, "width": 84},
+      {"at": {"opsz": 24}, "width": 56}
+    ]
+  },
+  "glyphs": {
+    ".notdef": {
+      "origin": {
+        "at": {},
+        "width": 768,
+        "contours": [
+          {
+            "id": "box",
+            "role": "outer",
+            "winding": "ccw",
+            "segments": [
+              ["M", "n0", [64, 64]],
+              ["L", "n1", [704, 64]],
+              ["L", "n2", [704, 704]],
+              ["L", "n3", [64, 704]],
+              ["Z"]
+            ]
+          }
+        ]
+      }
+    },
+    "plus": {
+      "unicodes": ["U+E001"],
+      "origin": {
+        "at": {},
+        "width": 768,
+        "contours": [
+          {
+            "id": "v",
+            "role": "open",
+            "winding": "open",
+            "stroke": {"inherit": true},
+            "segments": [["M", "m0", [384, 144]], ["L", "l1", [384, 624]]]
+          },
+          {
+            "id": "h",
+            "role": "open",
+            "winding": "open",
+            "stroke": {"inherit": true},
+            "segments": [["M", "m0", [144, 384]], ["L", "l1", [624, 384]]]
+          }
+        ]
+      }
+    },
+    "dash": {
+      "unicodes": ["U+E002"],
+      "origin": {
+        "at": {},
+        "width": 768,
+        "contours": [
+          {
+            "id": "bar",
+            "role": "open",
+            "winding": "open",
+            "stroke": {"inherit": true},
+            "segments": [["M", "m0", [144, 384]], ["L", "l1", [624, 384]]]
+          }
+        ]
+      }
+    }
+  }
+}"#;
+        let doc: Document = serde_json::from_str(raw).expect("parse stroked doc");
+        let bytes = compile_lilufo_direct(&doc, None).expect("compile stroked lilufo");
+        let font = assert_valid_variable_ttf(&bytes, "stroked-icons");
+
+        for (cp, label) in [(0xE001_u32, "plus"), (0xE002_u32, "dash")] {
+            let gid = font
+                .charmap()
+                .map(cp)
+                .unwrap_or_else(|| panic!("{label} mapped in cmap"));
+            let mut pen = BezPen::default();
+            font.outline_glyphs()
+                .get(gid)
+                .expect("outline glyph")
+                .draw(
+                    DrawSettings::unhinted(Size::unscaled(), LocationRef::default()),
+                    &mut pen,
+                )
+                .expect("draw stroked glyph");
+            assert!(
+                !pen.0.elements().is_empty(),
+                "{label}: expected non-empty compiled glyf outline"
+            );
+            let bbox = pen.0.bounding_box();
+            // Centerline spans [144, 624] + 36u round cap radius on each side => [108, 660].
+            assert!(
+                (bbox.x0 - 108.0).abs() <= 4.0 && (bbox.x1 - 660.0).abs() <= 4.0,
+                "{label}: unexpected default bbox {bbox:?}"
             );
         }
     }
