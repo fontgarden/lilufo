@@ -92,6 +92,7 @@ pub fn apply_ops(
         Ok(new_hash)
     } else {
         let origin_contours = glyph.origin.contours.clone();
+        let origin_width = glyph.origin.width;
         let sample_idx = glyph
             .samples
             .iter()
@@ -103,7 +104,7 @@ pub fn apply_ops(
             if let EditOp::SetTrajectory { trajectory } = op {
                 upsert_trajectory(&mut staged_trajs, trajectory.clone());
             } else {
-                apply_op_to_sample(&origin_contours, &mut staged_sample, op)?;
+                apply_op_to_sample(&origin_contours, origin_width, &mut staged_sample, op)?;
             }
         }
         let new_hash = sha256_short(&staged_sample)?;
@@ -235,6 +236,13 @@ fn apply_op_to_origin(origin: &mut crate::model::OriginSample, op: &EditOp) -> R
                 for anchor in origin.anchors.values_mut() {
                     anchor[0] += lsb_delta;
                 }
+                for comp in &mut origin.components {
+                    if let Some(aff) = &mut comp.affine {
+                        aff[4] += lsb_delta;
+                    } else {
+                        comp.translate[0] += lsb_delta;
+                    }
+                }
             }
             if let Some(w) = width {
                 origin.width = *w;
@@ -297,6 +305,7 @@ fn apply_op_to_origin(origin: &mut crate::model::OriginSample, op: &EditOp) -> R
 
 fn apply_op_to_sample(
     origin_contours: &[crate::model::Contour],
+    origin_width: f64,
     sample: &mut crate::model::Sample,
     op: &EditOp,
 ) -> Result<(), String> {
@@ -381,11 +390,19 @@ fn apply_op_to_sample(
                 for anchor in sample.anchors.values_mut() {
                     anchor[0] += lsb_delta;
                 }
+                for comp in sample.components.values_mut() {
+                    if let Some(aff) = &mut comp.affine {
+                        aff[4] += lsb_delta;
+                    } else {
+                        comp.translate[0] += lsb_delta;
+                    }
+                }
             }
             if let Some(w) = width {
                 sample.width = Some(*w);
-            } else if let Some(cur) = sample.width.as_mut() {
-                *cur += lsb_delta + rsb_delta;
+            } else {
+                let base_w = sample.width.unwrap_or(origin_width);
+                sample.width = Some(base_w + lsb_delta + rsb_delta);
             }
             Ok(())
         }

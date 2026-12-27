@@ -479,7 +479,12 @@ impl MasterState {
         }
     }
 
-    fn from_sample(glyph: &Glyph, base: &Self, sample: &Sample, norm: NormalizedLoc) -> Self {
+    fn from_sample(
+        glyph: &Glyph,
+        base: &Self,
+        sample: &Sample,
+        norm: NormalizedLoc,
+    ) -> Result<Self, String> {
         let mut state = base.clone();
         state.norm = norm;
         if let Some(w) = sample.width {
@@ -499,13 +504,33 @@ impl MasterState {
             }
         }
         for (cid, sample_rows) in &sample.contours {
-            if let Some(cur_rows) = state.rows.get_mut(cid) {
-                for (key, pts) in sample_rows {
-                    cur_rows.insert(key.clone(), pts.clone());
+            let Some(cur_rows) = state.rows.get_mut(cid) else {
+                return Err(format!(
+                    "sample {:?} references contour {:?} absent from origin",
+                    sample.id, cid
+                ));
+            };
+            for (key, pts) in sample_rows {
+                let Some(origin_pts) = cur_rows.get(key) else {
+                    return Err(format!(
+                        "sample {:?} supplies row key {:?} absent from origin contour {:?}",
+                        sample.id, key, cid
+                    ));
+                };
+                if pts.len() != origin_pts.len() {
+                    return Err(format!(
+                        "incompatible arity in sample {:?} contour {:?} key {:?}: expected {}, got {}",
+                        sample.id,
+                        cid,
+                        key,
+                        origin_pts.len(),
+                        pts.len()
+                    ));
                 }
+                cur_rows.insert(key.clone(), pts.clone());
             }
         }
-        state
+        Ok(state)
     }
 
     fn lerp(a: &Self, b: &Self, t: f64, norm: NormalizedLoc) -> Self {
@@ -949,7 +974,7 @@ pub(crate) fn evaluate_glyph_at_effective_with_stroke(
             }
             continue;
         }
-        let state = MasterState::from_sample(glyph, &origin_state, sample, norm);
+        let state = MasterState::from_sample(glyph, &origin_state, sample, norm)?;
         full_user_locs.push(sample_loc);
         full_states.push(state);
         if sample.deltas.is_some() {
@@ -1285,8 +1310,10 @@ pub(crate) fn evaluate_glyph_at_effective_with_stroke(
     // 4. Reconstruct exact `kurbo::BezPath` contours and resolve live strokes.
     let mut out_contours = Vec::with_capacity(glyph.origin.contours.len());
     for contour in &glyph.origin.contours {
-        let rows = &coords[&contour.id];
-        let (path, nodes) = build_bezpath(contour, rows);
+        let rows = coords
+            .get(&contour.id)
+            .ok_or_else(|| format!("missing evaluated contour {:?}", contour.id))?;
+        let (path, nodes) = build_bezpath(contour, rows)?;
         let stroke =
             evaluate_contour_stroke(contour, style_stroke, glyph, axes, &origin_loc, &query_norm)?;
         out_contours.push(EvaluatedContour {
@@ -2126,26 +2153,55 @@ fn apply_node_delta(
 fn build_bezpath(
     contour: &Contour,
     rows: &BTreeMap<String, Vec<[f64; 2]>>,
-) -> (BezPath, BTreeMap<String, [f64; 2]>) {
+) -> Result<(BezPath, BTreeMap<String, [f64; 2]>), String> {
     let mut path = BezPath::new();
     let mut nodes = BTreeMap::new();
     let mut start_pt = Point::ZERO;
 
+    let get_row = |key: &str| -> Result<&[[f64; 2]], String> {
+        rows.get(key).map(Vec::as_slice).ok_or_else(|| {
+            format!(
+                "missing evaluated coordinates for contour {:?} segment {:?}",
+                contour.id, key
+            )
+        })
+    };
+
     for seg in &contour.segments {
         match seg {
             Segment::Move { id, .. } => {
-                let pt = rows[id][0];
+                let pts = get_row(id)?;
+                let pt = *pts.first().ok_or_else(|| {
+                    format!(
+                        "expected at least 1 point for M segment {}.{}",
+                        contour.id, id
+                    )
+                })?;
                 start_pt = Point::new(pt[0], pt[1]);
                 path.move_to(start_pt);
                 nodes.insert(id.clone(), pt);
             }
             Segment::Line { id, .. } | Segment::Hyper { id, .. } => {
-                let pt = rows[id][0];
+                let pts = get_row(id)?;
+                let pt = *pts.first().ok_or_else(|| {
+                    format!(
+                        "expected at least 1 point for L/H segment {}.{}",
+                        contour.id, id
+                    )
+                })?;
                 path.line_to(Point::new(pt[0], pt[1]));
                 nodes.insert(id.clone(), pt);
             }
             Segment::Cubic { id, .. } => {
-                let pts = &rows[id];
+                let pts = get_row(id)?;
+                if pts.len() < 3 {
+                    return Err(format!(
+                        "expected 3 points for cubic segment {}.{}, got {}",
+                        contour.id,
+                        id,
+                        pts.len()
+                    ));
+                }
                 path.curve_to(
                     Point::new(pts[0][0], pts[0][1]),
                     Point::new(pts[1][0], pts[1][1]),
@@ -2154,9 +2210,13 @@ fn build_bezpath(
                 nodes.insert(id.clone(), pts[2]);
             }
             Segment::Quad { id, .. } => {
-                let pts = &rows[id];
-                let end = pts[pts.len() - 1];
-                let ctrls = &pts[..pts.len() - 1];
+                let pts = get_row(id)?;
+                let (&end, ctrls) = pts.split_last().ok_or_else(|| {
+                    format!(
+                        "empty coordinate row for quad segment {}.{}",
+                        contour.id, id
+                    )
+                })?;
                 emit_quad_chain(&mut path, ctrls, Point::new(end[0], end[1]));
                 nodes.insert(id.clone(), end);
             }
@@ -2164,7 +2224,14 @@ fn build_bezpath(
                 path.close_path();
             }
             Segment::CloseCubic { .. } => {
-                let ctrls = &rows["Z"];
+                let ctrls = get_row("Z")?;
+                if ctrls.len() < 2 {
+                    return Err(format!(
+                        "expected 2 controls for ZC closure on contour {:?}, got {}",
+                        contour.id,
+                        ctrls.len()
+                    ));
+                }
                 path.curve_to(
                     Point::new(ctrls[0][0], ctrls[0][1]),
                     Point::new(ctrls[1][0], ctrls[1][1]),
@@ -2173,12 +2240,12 @@ fn build_bezpath(
                 path.close_path();
             }
             Segment::CloseQuad { .. } => {
-                let ctrls = &rows["Z"];
+                let ctrls = get_row("Z")?;
                 emit_quad_chain(&mut path, ctrls, start_pt);
                 path.close_path();
             }
             Segment::QuadRing { id, .. } => {
-                let ctrls = &rows[id];
+                let ctrls = get_row(id)?;
                 if ctrls.len() >= 2 {
                     let last = ctrls[ctrls.len() - 1];
                     let first = ctrls[0];
@@ -2195,7 +2262,7 @@ fn build_bezpath(
             }
         }
     }
-    (path, nodes)
+    Ok((path, nodes))
 }
 
 fn emit_quad_chain(path: &mut BezPath, controls: &[[f64; 2]], end: Point) {

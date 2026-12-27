@@ -516,7 +516,8 @@ pub fn save_dir(doc: &Document, dir: &Path) -> Result<(), String> {
 
     if !doc.styles.is_empty() {
         for (key, style_doc) in &doc.styles {
-            save_style_dir(&dir.join("styles").join(key), style_doc, policy)?;
+            let safe_key = sanitize_single_segment(key, "style")?;
+            save_style_dir(&dir.join("styles").join(safe_key), style_doc, policy)?;
         }
     } else if let Some(style) = &doc.style {
         let style_doc = StyleDocument {
@@ -568,7 +569,9 @@ pub fn load_jsonl(path: &Path) -> Result<Document, String> {
 }
 
 fn load_jsonl_str_with_label(text: &str, label: &str) -> Result<Document, String> {
+    use std::collections::BTreeSet;
     let mut entries: BTreeMap<String, Value> = BTreeMap::new();
+    let mut seen_whole_paths: BTreeSet<String> = BTreeSet::new();
     for (idx, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
             continue;
@@ -614,6 +617,13 @@ fn load_jsonl_str_with_label(text: &str, label: &str) -> Result<Document, String
                 glyphs_map.insert(glyph_name.to_owned(), rec.data);
             }
         } else {
+            if !seen_whole_paths.insert(rec.path.clone()) {
+                return Err(format!(
+                    "{label}:{}: duplicate stream path {:?}",
+                    idx + 1,
+                    rec.path
+                ));
+            }
             entries.insert(rec.path, rec.data);
         }
     }
@@ -792,8 +802,9 @@ fn collect_stream_entries(doc: &Document) -> Result<Vec<StreamRecord>, String> {
             serde_json::to_value(style).map_err(|e| e.to_string())?,
         );
         for (k, table) in kerning {
+            let safe_k = sanitize_single_segment(k, "kerning shard")?;
             map.insert(
-                format!("{prefix}kerning/{k}.json"),
+                format!("{prefix}kerning/{safe_k}.json"),
                 serde_json::to_value(table).map_err(|e| e.to_string())?,
             );
         }
@@ -836,9 +847,10 @@ fn collect_stream_entries(doc: &Document) -> Result<Vec<StreamRecord>, String> {
 
     if !doc.styles.is_empty() {
         for (key, s) in &doc.styles {
+            let safe_key = sanitize_single_segment(key, "style")?;
             push_style(
                 &mut map,
-                &format!("styles/{key}/"),
+                &format!("styles/{safe_key}/"),
                 &s.style,
                 &s.kerning,
                 &s.glyphs,
@@ -1072,7 +1084,8 @@ fn save_style_dir(
     if !style_doc.kerning.is_empty() {
         fs::create_dir_all(&kern_dir).map_err(|e| format!("{}: {e}", kern_dir.display()))?;
         for (name, table) in &style_doc.kerning {
-            let fname = format!("{name}.json");
+            let safe_name = sanitize_single_segment(name, "kerning shard")?;
+            let fname = format!("{safe_name}.json");
             write_canonical_json(&kern_dir.join(&fname), table)?;
             written_kern.insert(fname);
         }
@@ -1249,8 +1262,16 @@ fn write_text_tree(root: &Path, files: &BTreeMap<String, String>) -> Result<(), 
 
 pub(crate) fn sanitize_rel_subpath(rel: &str) -> Result<std::path::PathBuf, String> {
     use std::path::Component;
+    if rel.is_empty()
+        || rel.contains('\0')
+        || rel.contains('\\')
+        || rel.starts_with('/')
+        || has_windows_drive_prefix(rel)
+    {
+        return Err(format!("invalid relative subpath {rel:?}"));
+    }
     let p = Path::new(rel);
-    if p.is_absolute() || rel.is_empty() {
+    if p.is_absolute() {
         return Err(format!("invalid relative subpath {rel:?}"));
     }
     let mut clean = std::path::PathBuf::new();
@@ -1265,6 +1286,34 @@ pub(crate) fn sanitize_rel_subpath(rel: &str) -> Result<std::path::PathBuf, Stri
         return Err(format!("empty relative subpath {rel:?}"));
     }
     Ok(clean)
+}
+
+fn sanitize_single_segment<'a>(name: &'a str, kind: &str) -> Result<&'a str, String> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains('\0')
+        || has_windows_drive_prefix(name)
+    {
+        return Err(format!(
+            "invalid {kind} key {name:?}: path traversal or separator forbidden"
+        ));
+    }
+    let clean =
+        sanitize_rel_subpath(name).map_err(|e| format!("invalid {kind} key {name:?}: {e}"))?;
+    if clean.components().count() != 1 {
+        return Err(format!(
+            "invalid {kind} key {name:?}: must be a single path segment"
+        ));
+    }
+    Ok(name)
+}
+
+fn has_windows_drive_prefix(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
 fn load_proofs(dir: &Path) -> Result<Option<ProofsDocument>, String> {

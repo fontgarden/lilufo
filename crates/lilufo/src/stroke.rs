@@ -9,7 +9,10 @@
 
 use std::collections::BTreeMap;
 
-use kurbo::{Affine, BezPath, Cap, Join, ParamCurve as _, PathEl, Point, Shape as _, Vec2};
+use kurbo::{
+    Affine, BezPath, Cap, CubicBez, Join, ParamCurve as _, ParamCurveArclen as _, PathEl, PathSeg,
+    Point, Shape as _, Vec2,
+};
 
 use crate::evaluate::{ContourRows, EvaluatedGlyph};
 use crate::model::{Contour, ContourRole, ResolvedStroke, Segment, StrokeCap, StrokeJoin, Winding};
@@ -573,86 +576,88 @@ fn subpath_probe_point(sub: &BezPath) -> Option<Point> {
 type SegmentRows = BTreeMap<String, Vec<[f64; 2]>>;
 
 fn closed_subpath_to_segments(sub: &BezPath) -> Option<(Vec<Segment>, SegmentRows)> {
-    let mut start: Option<Point> = None;
-    let mut draw_els: Vec<PathEl> = Vec::new();
-    for &el in sub.elements() {
-        match el {
-            PathEl::MoveTo(p) => {
-                if start.is_none() {
-                    start = Some(p);
-                }
-            }
-            PathEl::ClosePath => break,
-            other => draw_els.push(other),
-        }
-    }
-    let start_pt = start?;
-    if draw_els.is_empty() {
+    let mut path_segs: Vec<PathSeg> = sub
+        .segments()
+        .filter(|seg| match seg {
+            PathSeg::Line(line) => line.p0.distance(line.p1) > 1e-4,
+            _ => true,
+        })
+        .collect();
+    if path_segs.is_empty() {
         return None;
     }
 
-    let mut segments = Vec::with_capacity(draw_els.len() + 2);
+    // Rotate closed contour to its canonical start vertex: lowest y, tie-break lowest x (spec §7.3).
+    if let Some((best_idx, _)) = path_segs.iter().enumerate().min_by(|(_, a), (_, b)| {
+        let pa = a.start();
+        let pb = b.start();
+        pa.y.total_cmp(&pb.y).then_with(|| pa.x.total_cmp(&pb.x))
+    }) {
+        path_segs.rotate_left(best_idx);
+    }
+
+    let start_pt = path_segs[0].start();
+    let mut segments = Vec::with_capacity(path_segs.len() + 1);
     segments.push(Segment::Move {
         id: "n0".to_owned(),
         to: [start_pt.x, start_pt.y],
         attrs: None,
     });
 
-    let last_idx = draw_els.len() - 1;
+    let last_idx = path_segs.len() - 1;
     let mut node_idx = 1usize;
     let mut closed = false;
 
-    for (idx, el) in draw_els.into_iter().enumerate() {
+    for (idx, seg) in path_segs.into_iter().enumerate() {
         let is_last = idx == last_idx;
-        match el {
-            PathEl::LineTo(p) => {
-                if is_last && p.distance(start_pt) <= 1e-4 {
+        match seg {
+            PathSeg::Line(line) => {
+                if is_last && line.p1.distance(start_pt) <= 1e-3 {
                     segments.push(Segment::Close);
                     closed = true;
                 } else {
                     segments.push(Segment::Line {
                         id: format!("n{node_idx}"),
-                        to: [p.x, p.y],
+                        to: [line.p1.x, line.p1.y],
                         attrs: None,
                     });
                     node_idx += 1;
                 }
             }
-            PathEl::QuadTo(c, p) => {
-                if is_last && p.distance(start_pt) <= 1e-4 {
+            PathSeg::Quad(quad) => {
+                if is_last && quad.p2.distance(start_pt) <= 1e-3 {
                     segments.push(Segment::CloseQuad {
-                        controls: vec![[c.x, c.y]],
+                        controls: vec![[quad.p1.x, quad.p1.y]],
                     });
                     closed = true;
                 } else {
                     segments.push(Segment::Quad {
                         id: format!("n{node_idx}"),
-                        controls: vec![[c.x, c.y]],
-                        to: [p.x, p.y],
+                        controls: vec![[quad.p1.x, quad.p1.y]],
+                        to: [quad.p2.x, quad.p2.y],
                         attrs: None,
                     });
                     node_idx += 1;
                 }
             }
-            PathEl::CurveTo(c1, c2, p) => {
-                if is_last && p.distance(start_pt) <= 1e-4 {
+            PathSeg::Cubic(cubic) => {
+                if is_last && cubic.p3.distance(start_pt) <= 1e-3 {
                     segments.push(Segment::CloseCubic {
-                        c1: [c1.x, c1.y],
-                        c2: [c2.x, c2.y],
+                        c1: [cubic.p1.x, cubic.p1.y],
+                        c2: [cubic.p2.x, cubic.p2.y],
                     });
                     closed = true;
                 } else {
                     segments.push(Segment::Cubic {
                         id: format!("n{node_idx}"),
-                        c1: [c1.x, c1.y],
-                        c2: [c2.x, c2.y],
-                        to: [p.x, p.y],
+                        c1: [cubic.p1.x, cubic.p1.y],
+                        c2: [cubic.p2.x, cubic.p2.y],
+                        to: [cubic.p3.x, cubic.p3.y],
                         attrs: None,
                     });
                     node_idx += 1;
                 }
             }
-            PathEl::MoveTo(_) | PathEl::ClosePath => {}
         }
     }
 
@@ -759,6 +764,13 @@ pub fn expand_stroked_glyph_masters(evals: &[EvaluatedGlyph]) -> Vec<(Vec<Contou
         return merged;
     }
 
+    // If overlap-removed masters share the same contour count/winding, harmonize differing
+    // adaptive curve segment counts via exact cubic de Casteljau subdivision so variable stroke
+    // weights interpolate cleanly in `gvar` instead of collapsing to the default master.
+    if let Some(harmonized) = harmonize_master_contours_exact(&merged) {
+        return harmonized;
+    }
+
     // Retry without overlap union so crossing straight strokes can interpolate cleanly across masters.
     let unmerged_opts = StrokeExpandOptions {
         remove_overlap: Some(false),
@@ -776,10 +788,225 @@ pub fn expand_stroked_glyph_masters(evals: &[EvaluatedGlyph]) -> Vec<(Vec<Contou
     {
         return unmerged;
     }
+    if let Some(harmonized) = harmonize_master_contours_exact(&unmerged) {
+        return harmonized;
+    }
 
     // Final fail-safe: pin every master to the default master's overlap-removed closed outlines
     // so downstream compilers (`fontc`) emit valid closed contours instead of failing interpolation.
     vec![merged[0].clone(); evals.len()]
+}
+
+/// Harmonize closed contours across masters when adaptive stroke expansion yields different
+/// segment counts or mixed line/cubic segment types, elevating each contour to exact `CubicBez`
+/// segments and subdividing the longest segments via de Casteljau until every master has
+/// identical topology with zero geometric approximation error.
+fn harmonize_master_contours_exact(
+    masters: &[(Vec<Contour>, ContourRows)],
+) -> Option<Vec<(Vec<Contour>, ContourRows)>> {
+    let first_contours = &masters.first()?.0;
+    let contour_count = first_contours.len();
+    if contour_count == 0 {
+        return None;
+    }
+    for (cs, _) in masters.iter().skip(1) {
+        if cs.len() != contour_count {
+            return None;
+        }
+        for (a, b) in first_contours.iter().zip(cs.iter()) {
+            if a.role != b.role || a.winding != b.winding {
+                return None;
+            }
+        }
+    }
+
+    // Convert every `(master, contour)` into its exact closed cubic chain.
+    let mut per_master_cubics: Vec<Vec<Vec<CubicBez>>> = Vec::with_capacity(masters.len());
+    for (cs, _) in masters {
+        let mut master_chains = Vec::with_capacity(contour_count);
+        for c in cs {
+            let chain = contour_to_exact_cubics(c)?;
+            if chain.is_empty() {
+                return None;
+            }
+            master_chains.push(chain);
+        }
+        per_master_cubics.push(master_chains);
+    }
+
+    // Subdivide each contour chain across masters to match the max cubic count for that contour.
+    for c_idx in 0..contour_count {
+        let target_len = per_master_cubics
+            .iter()
+            .map(|m| m[c_idx].len())
+            .max()
+            .unwrap_or(0);
+        if target_len == 0 || target_len > 256 {
+            return None;
+        }
+        for m_chains in &mut per_master_cubics {
+            let chain = &mut m_chains[c_idx];
+            while chain.len() < target_len {
+                let (split_idx, _) = chain
+                    .iter()
+                    .enumerate()
+                    .max_by(|(_, a), (_, b)| a.arclen(1e-3).total_cmp(&b.arclen(1e-3)))?;
+                let (left, right) = chain[split_idx].subdivide();
+                chain[split_idx] = left;
+                chain.insert(split_idx + 1, right);
+            }
+        }
+    }
+
+    let mut out = Vec::with_capacity(masters.len());
+    for (m_idx, (orig_cs, _)) in masters.iter().enumerate() {
+        let mut new_cs = Vec::with_capacity(contour_count);
+        let mut new_rows = ContourRows::new();
+        for (c_idx, orig_c) in orig_cs.iter().enumerate() {
+            let chain = &per_master_cubics[m_idx][c_idx];
+            let (segments, seg_rows) = exact_cubics_to_segments(chain);
+            new_cs.push(Contour {
+                id: orig_c.id.clone(),
+                role: orig_c.role,
+                parent: orig_c.parent.clone(),
+                winding: orig_c.winding,
+                stroke: None,
+                segments,
+            });
+            new_rows.insert(orig_c.id.clone(), seg_rows);
+        }
+        out.push((new_cs, new_rows));
+    }
+    Some(out)
+}
+
+fn contour_to_exact_cubics(contour: &Contour) -> Option<Vec<CubicBez>> {
+    let mut cubics = Vec::new();
+    let mut start: Option<Point> = None;
+    let mut cur: Option<Point> = None;
+    let line_to_cubic = |p0: Point, p1: Point| -> CubicBez {
+        CubicBez::new(p0, p0.lerp(p1, 1.0 / 3.0), p0.lerp(p1, 2.0 / 3.0), p1)
+    };
+
+    for seg in &contour.segments {
+        match seg {
+            Segment::Move { to, .. } => {
+                let p = Point::new(to[0], to[1]);
+                start = Some(p);
+                cur = Some(p);
+            }
+            Segment::Line { to, .. } | Segment::Hyper { to, .. } => {
+                let p0 = cur?;
+                let p1 = Point::new(to[0], to[1]);
+                cubics.push(line_to_cubic(p0, p1));
+                cur = Some(p1);
+            }
+            Segment::Cubic { c1, c2, to, .. } => {
+                let p0 = cur?;
+                let p3 = Point::new(to[0], to[1]);
+                cubics.push(CubicBez::new(
+                    p0,
+                    Point::new(c1[0], c1[1]),
+                    Point::new(c2[0], c2[1]),
+                    p3,
+                ));
+                cur = Some(p3);
+            }
+            Segment::Quad { controls, to, .. } => {
+                let mut p0 = cur?;
+                let end = Point::new(to[0], to[1]);
+                if controls.is_empty() {
+                    cubics.push(line_to_cubic(p0, end));
+                } else {
+                    for i in 0..controls.len() - 1 {
+                        let c = Point::new(controls[i][0], controls[i][1]);
+                        let next = controls[i + 1];
+                        let implied = Point::new(0.5 * (c.x + next[0]), 0.5 * (c.y + next[1]));
+                        cubics.push(kurbo::QuadBez::new(p0, c, implied).raise());
+                        p0 = implied;
+                    }
+                    let last = controls[controls.len() - 1];
+                    cubics.push(kurbo::QuadBez::new(p0, Point::new(last[0], last[1]), end).raise());
+                }
+                cur = Some(end);
+            }
+            Segment::Close => {
+                let p0 = cur?;
+                let p1 = start?;
+                if p0.distance(p1) > 1e-4 {
+                    cubics.push(line_to_cubic(p0, p1));
+                }
+                cur = Some(p1);
+            }
+            Segment::CloseCubic { c1, c2 } => {
+                let p0 = cur?;
+                let p3 = start?;
+                cubics.push(CubicBez::new(
+                    p0,
+                    Point::new(c1[0], c1[1]),
+                    Point::new(c2[0], c2[1]),
+                    p3,
+                ));
+                cur = Some(p3);
+            }
+            Segment::CloseQuad { controls } => {
+                let mut p0 = cur?;
+                let end = start?;
+                if controls.is_empty() {
+                    if p0.distance(end) > 1e-4 {
+                        cubics.push(line_to_cubic(p0, end));
+                    }
+                } else {
+                    for i in 0..controls.len() - 1 {
+                        let c = Point::new(controls[i][0], controls[i][1]);
+                        let next = controls[i + 1];
+                        let implied = Point::new(0.5 * (c.x + next[0]), 0.5 * (c.y + next[1]));
+                        cubics.push(kurbo::QuadBez::new(p0, c, implied).raise());
+                        p0 = implied;
+                    }
+                    let last = controls[controls.len() - 1];
+                    cubics.push(kurbo::QuadBez::new(p0, Point::new(last[0], last[1]), end).raise());
+                }
+                cur = Some(end);
+            }
+            Segment::QuadRing { .. } => return None,
+        }
+    }
+    Some(cubics)
+}
+
+fn exact_cubics_to_segments(chain: &[CubicBez]) -> (Vec<Segment>, SegmentRows) {
+    let start = chain[0].p0;
+    let mut segments = Vec::with_capacity(chain.len() + 1);
+    segments.push(Segment::Move {
+        id: "n0".to_owned(),
+        to: [start.x, start.y],
+        attrs: None,
+    });
+    let last_idx = chain.len() - 1;
+    for (idx, c) in chain.iter().enumerate() {
+        if idx == last_idx {
+            segments.push(Segment::CloseCubic {
+                c1: [c.p1.x, c.p1.y],
+                c2: [c.p2.x, c.p2.y],
+            });
+        } else {
+            segments.push(Segment::Cubic {
+                id: format!("n{}", idx + 1),
+                c1: [c.p1.x, c.p1.y],
+                c2: [c.p2.x, c.p2.y],
+                to: [c.p3.x, c.p3.y],
+                attrs: None,
+            });
+        }
+    }
+    let mut seg_rows = BTreeMap::new();
+    for seg in &segments {
+        if let Some(key) = seg.sample_key() {
+            seg_rows.insert(key.to_owned(), seg.coords());
+        }
+    }
+    (segments, seg_rows)
 }
 
 #[cfg(test)]

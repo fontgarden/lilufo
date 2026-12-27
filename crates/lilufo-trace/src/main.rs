@@ -46,6 +46,9 @@ enum Commands {
     Trace {
         /// Path to a `.lilufo/` directory, `.lilufo.json`, or `.lilufo.jsonl`.
         lilufo_path: PathBuf,
+        /// Optional style key in a multi-style package (defaults to upright/regular style).
+        #[arg(long)]
+        style: Option<String>,
         /// Optional base directory for specimen image lookup.
         #[arg(long)]
         specimen_dir: Option<PathBuf>,
@@ -87,6 +90,9 @@ enum Commands {
     ProofDiff {
         /// Path to a `.lilufo/` directory, `.lilufo.json`, or `.lilufo.jsonl`.
         lilufo_path: PathBuf,
+        /// Optional style key in a multi-style package (defaults to upright/regular style).
+        #[arg(long)]
+        style: Option<String>,
         /// Optional base directory for specimen image lookup.
         #[arg(long)]
         specimen_dir: Option<PathBuf>,
@@ -132,6 +138,7 @@ fn run(cli: Cli) -> Result<bool, String> {
     match cli.command {
         Commands::Trace {
             lilufo_path,
+            style,
             specimen_dir,
             glyphs,
             all,
@@ -148,6 +155,7 @@ fn run(cli: Cli) -> Result<bool, String> {
             let (report, validation) = trace_document(
                 &lilufo_path,
                 &TraceRunOptions {
+                    style,
                     specimen_dir,
                     glyphs,
                     all,
@@ -171,6 +179,7 @@ fn run(cli: Cli) -> Result<bool, String> {
         }
         Commands::ProofDiff {
             lilufo_path,
+            style,
             specimen_dir,
             glyphs,
             all,
@@ -182,6 +191,7 @@ fn run(cli: Cli) -> Result<bool, String> {
             let (report, _validation) = proof_diff_document(
                 &lilufo_path,
                 &ProofDiffOptions {
+                    style,
                     specimen_dir,
                     glyphs,
                     all,

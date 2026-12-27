@@ -1,12 +1,13 @@
 //! Structural, compatibility-by-construction, dyadic-grid, tangent-lock, HOI, and specimen validation.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use serde::Serialize;
 
 use crate::model::{
-    Contour, Document, FORMAT_NAME, FORMAT_VERSION, Glyph, GridMembership, GridSpec, Segment,
-    TangentAxis, TangentConstraint, TrajectoryCurve,
+    AxesDocument, Contour, Document, FORMAT_NAME, FORMAT_VERSION, Glyph, GridMembership, GridSpec,
+    KerningTable, OriginSample, Sample, Segment, StatTable, TangentAxis, TangentConstraint,
+    Trajectory, TrajectoryCurve,
 };
 
 /// Severity of a validation diagnostic.
@@ -99,26 +100,11 @@ pub fn validate(doc: &Document) -> ValidationReport {
     }
 
     if let Some(axes) = &doc.axes {
-        let mut seen = HashSet::new();
-        for axis in &axes.axes {
-            if !seen.insert(axis.tag.as_str()) {
-                report.error(
-                    "duplicate_axis",
-                    format!("axes.{}", axis.tag),
-                    "duplicate axis tag",
-                );
-            }
-            if !(axis.min <= axis.default && axis.default <= axis.max) {
-                report.error(
-                    "invalid_axis_range",
-                    format!("axes.{}", axis.tag),
-                    format!(
-                        "default {} must lie within [{}..={}]",
-                        axis.default, axis.min, axis.max
-                    ),
-                );
-            }
-        }
+        validate_axes_doc("axes", axes, &mut report);
+    }
+
+    if let Some(stat) = &doc.font.stat {
+        validate_stat_table(stat, &mut report);
     }
 
     if let Some(specimens) = &doc.specimens {
@@ -156,7 +142,7 @@ pub fn validate(doc: &Document) -> ValidationReport {
 
     let grid = doc.design.as_ref().and_then(|d| d.grid.as_ref());
 
-    for (style_name, style_info, _kerning, glyphs) in styles {
+    for (style_name, style_info, kerning, glyphs) in styles {
         if style_info.vertical_metrics.typo_ascender <= style_info.vertical_metrics.typo_descender {
             report.error(
                 "invalid_vertical_metrics",
@@ -188,6 +174,9 @@ pub fn validate(doc: &Document) -> ValidationReport {
             }
         }
 
+        if let Some(style_axes) = &style_info.axes {
+            validate_axes_doc(&format!("{style_name}.style.axes"), style_axes, &mut report);
+        }
         let active_axes = style_info.axes.as_ref().or(doc.axes.as_ref());
         if let Some(stroke) = &style_info.default_stroke {
             validate_stroke_spec(
@@ -211,6 +200,8 @@ pub fn validate(doc: &Document) -> ValidationReport {
                 &mut report,
             );
         }
+        validate_kerning_tables(style_name, active_axes, kerning, glyphs, &mut report);
+        validate_component_cycles(style_name, glyphs, &mut report);
         for (glyph_name, glyph) in glyphs {
             report.glyph_count += 1;
             validate_glyph(
@@ -237,9 +228,374 @@ pub fn validate(doc: &Document) -> ValidationReport {
     report
 }
 
+fn validate_axes_doc(prefix: &str, axes: &AxesDocument, report: &mut ValidationReport) {
+    let mut seen = HashSet::new();
+    for axis in &axes.axes {
+        if !seen.insert(axis.tag.as_str()) {
+            report.error(
+                "duplicate_axis",
+                format!("{prefix}.{}", axis.tag),
+                "duplicate axis tag",
+            );
+        }
+        if !(axis.min.is_finite()
+            && axis.default.is_finite()
+            && axis.max.is_finite()
+            && axis.min <= axis.default
+            && axis.default <= axis.max)
+        {
+            report.error(
+                "invalid_axis_range",
+                format!("{prefix}.{}", axis.tag),
+                format!(
+                    "default {} must lie within [{}..={}]",
+                    axis.default, axis.min, axis.max
+                ),
+            );
+        }
+        for (idx, pair) in axis.map.iter().enumerate() {
+            if !pair[0].is_finite() || !pair[1].is_finite() {
+                report.error(
+                    "invalid_axis_map",
+                    format!("{prefix}.{}.map[{idx}]", axis.tag),
+                    "axis map entry must contain finite coordinates",
+                );
+            }
+            if idx > 0 {
+                let prev = axis.map[idx - 1];
+                if pair[0] <= prev[0] || pair[1] < prev[1] {
+                    report.error(
+                        "invalid_axis_map",
+                        format!("{prefix}.{}.map[{idx}]", axis.tag),
+                        format!(
+                            "axis map must be strictly increasing in user space and non-decreasing in design space: [{}, {}] follows [{}, {}]",
+                            pair[0], pair[1], prev[0], prev[1]
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
+    for (idx, rule) in axes.avar2.iter().enumerate() {
+        let rpath = format!("{prefix}.avar2[{idx}]");
+        for (tag, &[min, peak, max]) in &rule.when {
+            if !seen.contains(tag.as_str()) {
+                report.error(
+                    "unknown_avar2_axis",
+                    format!("{rpath}.when.{tag}"),
+                    format!("avar2 condition references unknown axis {tag:?}"),
+                );
+            }
+            if !min.is_finite()
+                || !peak.is_finite()
+                || !max.is_finite()
+                || !(min <= peak && peak <= max)
+            {
+                report.error(
+                    "invalid_avar2_rule",
+                    format!("{rpath}.when.{tag}"),
+                    format!("avar2 tent [{min}, {peak}, {max}] must satisfy min <= peak <= max"),
+                );
+            }
+        }
+        for (tag, &delta) in &rule.set {
+            if !seen.contains(tag.as_str()) {
+                report.error(
+                    "unknown_avar2_axis",
+                    format!("{rpath}.set.{tag}"),
+                    format!("avar2 output references unknown axis {tag:?}"),
+                );
+            }
+            if !delta.is_finite() {
+                report.error(
+                    "invalid_avar2_rule",
+                    format!("{rpath}.set.{tag}"),
+                    "avar2 output delta must be finite",
+                );
+            }
+        }
+    }
+}
+
+fn validate_stat_table(stat: &StatTable, report: &mut ValidationReport) {
+    let mut declared_axes = HashSet::new();
+    for (idx, axis) in stat.design_axes.iter().enumerate() {
+        if axis.tag.len() != 4 || !axis.tag.is_ascii() {
+            report.error(
+                "invalid_stat_axis",
+                format!("font.stat.design_axes[{idx}]"),
+                format!("STAT axis tag {:?} must be 4 ASCII bytes", axis.tag),
+            );
+        }
+        if !declared_axes.insert(axis.tag.as_str()) {
+            report.error(
+                "duplicate_stat_axis",
+                format!("font.stat.design_axes[{idx}]"),
+                format!("duplicate STAT design axis tag {:?}", axis.tag),
+            );
+        }
+    }
+    for (idx, av) in stat.axis_values.iter().enumerate() {
+        let path = format!("font.stat.axis_values[{idx}]");
+        if let Some(tag) = &av.axis
+            && !declared_axes.is_empty()
+            && !declared_axes.contains(tag.as_str())
+        {
+            report.error(
+                "unknown_stat_axis",
+                format!("{path}.axis"),
+                format!("STAT axis value references undeclared axis {tag:?}"),
+            );
+        }
+        for (tag, &val) in &av.location {
+            if !declared_axes.is_empty() && !declared_axes.contains(tag.as_str()) {
+                report.error(
+                    "unknown_stat_axis",
+                    format!("{path}.location.{tag}"),
+                    format!("STAT Format 4 location references undeclared axis {tag:?}"),
+                );
+            }
+            if !val.is_finite() {
+                report.error(
+                    "invalid_stat_value",
+                    format!("{path}.location.{tag}"),
+                    "STAT axis value must be finite",
+                );
+            }
+        }
+        if let (Some(min), Some(max)) = (av.range_min, av.range_max)
+            && (!min.is_finite() || !max.is_finite() || min > max)
+        {
+            report.error(
+                "invalid_stat_range",
+                path,
+                format!("STAT range_min ({min}) must be <= range_max ({max})"),
+            );
+        }
+    }
+}
+
+fn validate_kerning_tables(
+    style_name: &str,
+    axes: Option<&AxesDocument>,
+    kerning: &BTreeMap<String, KerningTable>,
+    glyphs: &BTreeMap<String, Glyph>,
+    report: &mut ValidationReport,
+) {
+    for (table_name, table) in kerning {
+        let tpath = format!("{style_name}.kerning.{table_name}");
+        for (group, members) in &table.groups_first {
+            for m in members {
+                if !glyphs.contains_key(m) {
+                    report.warn(
+                        "unknown_kerning_glyph",
+                        format!("{tpath}.groups_first.{group}"),
+                        format!(
+                            "kerning first-side group {group:?} references unknown glyph {m:?}"
+                        ),
+                    );
+                }
+            }
+        }
+        for (group, members) in &table.groups_second {
+            for m in members {
+                if !glyphs.contains_key(m) {
+                    report.warn(
+                        "unknown_kerning_glyph",
+                        format!("{tpath}.groups_second.{group}"),
+                        format!(
+                            "kerning second-side group {group:?} references unknown glyph {m:?}"
+                        ),
+                    );
+                }
+            }
+        }
+        for (pidx, pair) in table.pairs.iter().enumerate() {
+            let ppath = format!("{tpath}.pairs[{pidx}]");
+            check_kerning_side(
+                &ppath,
+                &pair.0,
+                &table.groups_first,
+                "public.kern1.",
+                glyphs,
+                report,
+            );
+            check_kerning_side(
+                &ppath,
+                &pair.1,
+                &table.groups_second,
+                "public.kern2.",
+                glyphs,
+                report,
+            );
+            for (loc_key, &val) in &pair.2 {
+                if !val.is_finite() {
+                    report.error(
+                        "invalid_kerning_value",
+                        format!("{ppath}.{loc_key}"),
+                        "kerning value must be finite",
+                    );
+                }
+                if let Err(err) = validate_kerning_location_key(loc_key, axes) {
+                    report.error(
+                        "invalid_kerning_location",
+                        format!("{ppath}.{loc_key}"),
+                        err,
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn check_kerning_side(
+    ppath: &str,
+    side: &str,
+    groups: &BTreeMap<String, Vec<String>>,
+    ufo_prefix: &str,
+    glyphs: &BTreeMap<String, Glyph>,
+    report: &mut ValidationReport,
+) {
+    if let Some(group) = side.strip_prefix('@') {
+        let bare = group.strip_prefix(ufo_prefix).unwrap_or(group);
+        if !groups.contains_key(group) && !groups.contains_key(bare) {
+            report.error(
+                "unknown_kerning_group",
+                ppath,
+                format!("kerning pair references undefined group {side:?}"),
+            );
+        }
+    } else if !glyphs.contains_key(side) {
+        report.warn(
+            "unknown_kerning_glyph",
+            ppath,
+            format!("kerning pair references unknown glyph {side:?}"),
+        );
+    }
+}
+
+fn validate_kerning_location_key(key: &str, axes: Option<&AxesDocument>) -> Result<(), String> {
+    let trimmed = key.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    if trimmed.contains('=') {
+        for part in trimmed.split(',').filter(|s| !s.trim().is_empty()) {
+            let (tag, raw) = part
+                .split_once('=')
+                .ok_or_else(|| format!("invalid kerning coordinate key {key:?}"))?;
+            let val: f64 = raw
+                .trim()
+                .parse()
+                .map_err(|_| format!("invalid number {raw:?} in kerning key {key:?}"))?;
+            if !val.is_finite() {
+                return Err(format!("non-finite number {raw:?} in kerning key {key:?}"));
+            }
+            if let Some(axes_doc) = axes
+                && axes_doc.axis(tag.trim()).is_none()
+            {
+                return Err(format!(
+                    "kerning coordinate key {key:?} references unknown axis {:?}",
+                    tag.trim()
+                ));
+            }
+        }
+        Ok(())
+    } else {
+        crate::model::LocationSpec::Bookmark(trimmed.to_owned())
+            .resolve(axes)
+            .map(|_| ())
+    }
+}
+
+fn validate_component_cycles(
+    style_name: &str,
+    glyphs: &BTreeMap<String, Glyph>,
+    report: &mut ValidationReport,
+) {
+    let mut adj: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (gname, glyph) in glyphs {
+        let entry = adj.entry(gname.as_str()).or_default();
+        for comp in &glyph.origin.components {
+            entry.insert(comp.base.as_str());
+        }
+        for sample in &glyph.samples {
+            for comp in sample.components.values() {
+                entry.insert(comp.base.as_str());
+            }
+        }
+        for variant in &glyph.variants {
+            for comp in &variant.origin.components {
+                entry.insert(comp.base.as_str());
+            }
+            for sample in &variant.samples {
+                for comp in sample.components.values() {
+                    entry.insert(comp.base.as_str());
+                }
+            }
+        }
+    }
+
+    // 0 = unvisited, 1 = on current DFS stack, 2 = completely explored.
+    let mut color: BTreeMap<&str, u8> = BTreeMap::new();
+    let mut reported: HashSet<&str> = HashSet::new();
+    for gname in glyphs.keys() {
+        let start = gname.as_str();
+        if color.get(start).copied().unwrap_or(0) == 0 {
+            let mut stack_path: Vec<&str> = Vec::new();
+            dfs_component_cycles(
+                start,
+                &adj,
+                &mut color,
+                &mut stack_path,
+                &mut reported,
+                style_name,
+                report,
+            );
+        }
+    }
+}
+
+fn dfs_component_cycles<'a>(
+    node: &'a str,
+    adj: &BTreeMap<&'a str, BTreeSet<&'a str>>,
+    color: &mut BTreeMap<&'a str, u8>,
+    stack_path: &mut Vec<&'a str>,
+    reported: &mut HashSet<&'a str>,
+    style_name: &str,
+    report: &mut ValidationReport,
+) {
+    color.insert(node, 1);
+    stack_path.push(node);
+    if let Some(neighbors) = adj.get(node) {
+        for &next in neighbors {
+            match color.get(next).copied().unwrap_or(0) {
+                1 => {
+                    if reported.insert(node) {
+                        report.error(
+                            "component_cycle",
+                            format!("{style_name}.glyphs.{node}.origin.components"),
+                            format!("cyclic component reference detected: {node:?} -> {next:?}"),
+                        );
+                    }
+                }
+                0 if adj.contains_key(next) => {
+                    dfs_component_cycles(
+                        next, adj, color, stack_path, reported, style_name, report,
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+    stack_path.pop();
+    color.insert(node, 2);
+}
+
 fn validate_glyph(
     doc: &Document,
-    axes: Option<&crate::model::AxesDocument>,
+    axes: Option<&AxesDocument>,
     style_name: &str,
     glyph_name: &str,
     glyph: &Glyph,
@@ -248,14 +604,105 @@ fn validate_glyph(
 ) {
     let gpath = format!("{style_name}.glyphs.{glyph_name}");
 
-    if let Err(err) = glyph.origin.at.resolve(axes) {
+    validate_layer_set(
+        axes,
+        &gpath,
+        &glyph.origin,
+        &glyph.samples,
+        &glyph.trajectories,
+        grid,
+        report,
+    );
+
+    // Validate every topological variant with the exact same structural checks as the base glyph.
+    let mut seen_variant_ids = HashSet::new();
+    for variant in &glyph.variants {
+        let vpath = format!("{gpath}.variants.{}", variant.id);
+        if !seen_variant_ids.insert(variant.id.as_str()) {
+            report.error(
+                "duplicate_variant_id",
+                &vpath,
+                format!("duplicate variant ID {:?}", variant.id),
+            );
+        }
+        for (tag, &[min, max]) in &variant.when {
+            if let Some(axes_doc) = axes
+                && axes_doc.axis(tag).is_none()
+            {
+                report.error(
+                    "invalid_variant_condition",
+                    format!("{vpath}.when.{tag}"),
+                    format!("variant condition references unknown axis {tag:?}"),
+                );
+            }
+            if !min.is_finite() || !max.is_finite() || min > max {
+                report.error(
+                    "invalid_variant_condition",
+                    format!("{vpath}.when.{tag}"),
+                    format!("variant condition range [{min}, {max}] must satisfy min <= max"),
+                );
+            }
+        }
+        validate_layer_set(
+            axes,
+            &vpath,
+            &variant.origin,
+            &variant.samples,
+            &variant.trajectories,
+            grid,
+            report,
+        );
+    }
+
+    // Validate calibrated specimen evidence references.
+    for ev in &glyph.evidence {
+        report.specimen_evidence_count += 1;
+        let Some(specimens) = &doc.specimens else {
+            report.error(
+                "missing_specimens_doc",
+                format!("{gpath}.evidence"),
+                format!(
+                    "evidence references sheet {:?} but specimens.json is absent",
+                    ev.sheet
+                ),
+            );
+            continue;
+        };
+        let Some(sheet) = specimens.sheets.get(&ev.sheet) else {
+            report.error(
+                "unknown_specimen_sheet",
+                format!("{gpath}.evidence"),
+                format!("unknown specimen sheet {:?}", ev.sheet),
+            );
+            continue;
+        };
+        if !sheet.lines.iter().any(|l| l.id == ev.line) {
+            report.error(
+                "unknown_specimen_line",
+                format!("{gpath}.evidence"),
+                format!("specimen sheet {:?} has no line {:?}", ev.sheet, ev.line),
+            );
+        }
+    }
+}
+
+fn validate_layer_set(
+    axes: Option<&AxesDocument>,
+    gpath: &str,
+    origin: &OriginSample,
+    samples: &[Sample],
+    trajectories: &[Trajectory],
+    grid: Option<&GridSpec>,
+    report: &mut ValidationReport,
+) {
+    if let Err(err) = origin.at.resolve(axes) {
         report.error("invalid_origin_location", format!("{gpath}.origin.at"), err);
     }
 
     // Collect valid contour IDs and `(contour_id.node_id)` addresses from `origin`.
     let mut contour_ids = HashSet::new();
     let mut node_addresses = HashSet::new();
-    for contour in &glyph.origin.contours {
+    for contour in &origin.contours {
         if !contour_ids.insert(contour.id.as_str()) {
             report.error(
                 "duplicate_contour_id",
@@ -270,11 +717,11 @@ fn validate_glyph(
                 report,
             );
         }
-        validate_contour_origin(&gpath, contour, grid, &mut node_addresses, report);
+        validate_contour_origin(gpath, contour, grid, &mut node_addresses, report);
     }
 
     // Validate compatibility-by-construction on every variation sample.
-    for sample in &glyph.samples {
+    for sample in samples {
         report.sample_count += 1;
         let spath = format!("{gpath}.samples.{}", sample.id);
         if let Err(err) = sample.at.resolve(axes) {
@@ -282,7 +729,7 @@ fn validate_glyph(
         }
 
         if !sample.contours.is_empty() {
-            for contour in &glyph.origin.contours {
+            for contour in &origin.contours {
                 let Some(sample_rows) = sample.contours.get(&contour.id) else {
                     report.error(
                         "incompatible_missing_contour",
@@ -380,7 +827,7 @@ fn validate_glyph(
     }
 
     // Validate HOI trajectories.
-    for traj in &glyph.trajectories {
+    for traj in trajectories {
         report.trajectory_count += 1;
         let tpath = format!("{gpath}.trajectories.{}", traj.id);
         for endpoint in &traj.span {
@@ -407,12 +854,12 @@ fn validate_glyph(
         match &traj.curve {
             TrajectoryCurve::QuadraticBezier { controls } => {
                 for key in controls.keys() {
-                    check_traj_target(&tpath, key, &node_addresses, glyph, report);
+                    check_traj_target(&tpath, key, &node_addresses, origin, report);
                 }
             }
             TrajectoryCurve::CubicBezier { controls } => {
                 for key in controls.keys() {
-                    check_traj_target(&tpath, key, &node_addresses, glyph, report);
+                    check_traj_target(&tpath, key, &node_addresses, origin, report);
                 }
             }
             TrajectoryCurve::CircularArc { direction, .. } => {
@@ -424,37 +871,6 @@ fn validate_glyph(
                     );
                 }
             }
-        }
-    }
-
-    // Validate calibrated specimen evidence references.
-    for ev in &glyph.evidence {
-        report.specimen_evidence_count += 1;
-        let Some(specimens) = &doc.specimens else {
-            report.error(
-                "missing_specimens_doc",
-                format!("{gpath}.evidence"),
-                format!(
-                    "evidence references sheet {:?} but specimens.json is absent",
-                    ev.sheet
-                ),
-            );
-            continue;
-        };
-        let Some(sheet) = specimens.sheets.get(&ev.sheet) else {
-            report.error(
-                "unknown_specimen_sheet",
-                format!("{gpath}.evidence"),
-                format!("unknown specimen sheet {:?}", ev.sheet),
-            );
-            continue;
-        };
-        if !sheet.lines.iter().any(|l| l.id == ev.line) {
-            report.error(
-                "unknown_specimen_line",
-                format!("{gpath}.evidence"),
-                format!("specimen sheet {:?} has no line {:?}", ev.sheet, ev.line),
-            );
         }
     }
 }
@@ -702,11 +1118,11 @@ fn check_traj_target(
     tpath: &str,
     target: &str,
     node_addresses: &HashSet<String>,
-    glyph: &Glyph,
+    origin: &OriginSample,
     report: &mut ValidationReport,
 ) {
     if let Some(anchor) = target.strip_prefix("anchor:") {
-        if !glyph.origin.anchors.contains_key(anchor) {
+        if !origin.anchors.contains_key(anchor) {
             report.error(
                 "unknown_trajectory_anchor",
                 tpath,
@@ -732,7 +1148,7 @@ fn check_traj_target(
             .strip_suffix(".rotate")
             .or_else(|| comp_spec.strip_suffix(".scale"))
             .unwrap_or(comp_spec);
-        if !glyph.origin.components.iter().any(|c| c.id == comp) {
+        if !origin.components.iter().any(|c| c.id == comp) {
             report.error(
                 "unknown_trajectory_component",
                 tpath,

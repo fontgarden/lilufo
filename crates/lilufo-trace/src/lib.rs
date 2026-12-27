@@ -35,6 +35,7 @@ pub const TRACE_EXTENSION_KEY: &str = "lilufo_trace";
 /// Options for `trace_document`.
 #[derive(Clone, Debug)]
 pub struct TraceRunOptions {
+    pub style: Option<String>,
     pub specimen_dir: Option<PathBuf>,
     pub glyphs: Vec<String>,
     pub all: bool,
@@ -51,6 +52,7 @@ pub struct TraceRunOptions {
 impl Default for TraceRunOptions {
     fn default() -> Self {
         Self {
+            style: None,
             specimen_dir: None,
             glyphs: Vec::new(),
             all: false,
@@ -69,6 +71,7 @@ impl Default for TraceRunOptions {
 /// Options for `proof_diff_document`.
 #[derive(Clone, Debug)]
 pub struct ProofDiffOptions {
+    pub style: Option<String>,
     pub specimen_dir: Option<PathBuf>,
     pub glyphs: Vec<String>,
     pub all: bool,
@@ -218,11 +221,13 @@ pub fn trace_document(
 ) -> Result<(TraceRunReport, ValidationReport), String> {
     let t0 = Instant::now();
     let mut doc = load_path(lilufo_path)?;
-    let target_names = resolve_target_glyphs(&doc, &opts.glyphs, opts.all)?;
+    let resolved_style = resolve_style_key(&doc, opts.style.as_deref())?;
+    let target_names =
+        resolve_target_glyphs(&doc, resolved_style.as_deref(), &opts.glyphs, opts.all)?;
     let explicit_list = !opts.glyphs.is_empty();
 
     let grid = doc.design.as_ref().and_then(|d| d.grid.clone());
-    let guides = extract_vertical_guides(&doc);
+    let guides = extract_vertical_guides(&doc, resolved_style.as_deref());
     let mut cache = SpecimenCache::default();
     let mut results = Vec::with_capacity(target_names.len());
     let mut traced_count = 0usize;
@@ -230,11 +235,11 @@ pub fn trace_document(
 
     for glyph_name in target_names {
         let gt0 = Instant::now();
-        let (ev, status, existing_origin) = {
+        let (ev_idx, ev, status, existing_origin) = {
             let glyph = doc
-                .glyph(None, &glyph_name)
+                .glyph(resolved_style.as_deref(), &glyph_name)
                 .ok_or_else(|| format!("glyph {glyph_name:?} not found"))?;
-            let Some(ev) = glyph.evidence.first().cloned() else {
+            let Some((ev_idx, ev)) = select_primary_evidence(&glyph.evidence) else {
                 if explicit_list {
                     return Err(format!(
                         "glyph {glyph_name:?} has no calibrated specimen evidence"
@@ -243,7 +248,7 @@ pub fn trace_document(
                 skipped_count += 1;
                 continue;
             };
-            (ev, glyph.status, glyph.origin.clone())
+            (ev_idx, ev.clone(), glyph.status, glyph.origin.clone())
         };
 
         let line = find_specimen_line(&doc, &ev.sheet, &ev.line)?;
@@ -330,7 +335,7 @@ pub fn trace_document(
         };
 
         let glyph_mut = doc
-            .glyph_mut(None, &glyph_name)
+            .glyph_mut(resolved_style.as_deref(), &glyph_name)
             .ok_or_else(|| format!("glyph {glyph_name:?} vanished"))?;
 
         let result_status = if let Some(proposal_id) = &opts.as_proposal {
@@ -361,8 +366,8 @@ pub fn trace_document(
             format!("proposal:{proposal_id}")
         } else {
             glyph_mut.origin = updated_origin;
-            if let Some(ev0) = glyph_mut.evidence.first_mut() {
-                ev0.measured_iou = Some(round4(diff.metrics.iou));
+            if let Some(ev_slot) = glyph_mut.evidence.get_mut(ev_idx) {
+                ev_slot.measured_iou = Some(round4(diff.metrics.iou));
             }
             "traced".into()
         };
@@ -385,6 +390,19 @@ pub fn trace_document(
 
     stamp_hashes(&mut doc)?;
     let validation = validate(&doc);
+    if !validation.ok {
+        let errs: Vec<String> = validation
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == lilufo::Severity::Error)
+            .map(|d| format!("{} ({}): {}", d.code, d.path, d.message))
+            .collect();
+        return Err(format!(
+            "refusing to overwrite {} because traced document failed validation: {}",
+            lilufo_path.display(),
+            errs.join("; ")
+        ));
+    }
     save_document(&doc, lilufo_path)?;
 
     let report = build_report(
@@ -408,11 +426,13 @@ pub fn proof_diff_document(
     let t0 = Instant::now();
     let doc = load_path(lilufo_path)?;
     let validation = validate(&doc);
-    let target_names = resolve_target_glyphs(&doc, &opts.glyphs, opts.all)?;
+    let resolved_style = resolve_style_key(&doc, opts.style.as_deref())?;
+    let target_names =
+        resolve_target_glyphs(&doc, resolved_style.as_deref(), &opts.glyphs, opts.all)?;
     let explicit_list = !opts.glyphs.is_empty();
 
     let grid = doc.design.as_ref().and_then(|d| d.grid.clone());
-    let guides = extract_vertical_guides(&doc);
+    let guides = extract_vertical_guides(&doc, resolved_style.as_deref());
     let mut cache = SpecimenCache::default();
     let mut results = Vec::with_capacity(target_names.len());
     let mut evaluated_count = 0usize;
@@ -421,9 +441,9 @@ pub fn proof_diff_document(
     for glyph_name in target_names {
         let gt0 = Instant::now();
         let glyph = doc
-            .glyph(None, &glyph_name)
+            .glyph(resolved_style.as_deref(), &glyph_name)
             .ok_or_else(|| format!("glyph {glyph_name:?} not found"))?;
-        let Some(ev) = glyph.evidence.first() else {
+        let Some((_, ev)) = select_primary_evidence(&glyph.evidence) else {
             if explicit_list {
                 return Err(format!(
                     "glyph {glyph_name:?} has no calibrated specimen evidence"
@@ -547,12 +567,65 @@ fn resolve_x_shift_for_diff(
     Ok(0.0)
 }
 
+/// Deterministically pick the primary evidence crop for a glyph: highest positive `weight`,
+/// breaking ties by lowest declaration index (so equal-weight arrays pick index 0).
+fn select_primary_evidence(evidence: &[EvidenceRef]) -> Option<(usize, &EvidenceRef)> {
+    evidence
+        .iter()
+        .enumerate()
+        .max_by(|(idx_a, a), (idx_b, b)| {
+            let wa = if a.weight.is_finite() { a.weight } else { 0.0 };
+            let wb = if b.weight.is_finite() { b.weight } else { 0.0 };
+            wa.total_cmp(&wb).then_with(|| idx_b.cmp(idx_a))
+        })
+}
+
+/// Resolve the target style key. On multi-style documents when `requested` is `None`, prefer
+/// `"upright"`, `"regular"`, `"roman"`, or any upright (`italic_angle == 0`) style instead of
+/// falling back blindly to the first alphabetical key (such as `"italic"`).
+fn resolve_style_key(doc: &Document, requested: Option<&str>) -> Result<Option<String>, String> {
+    if !doc.styles.is_empty() {
+        if let Some(want) = requested {
+            if doc.styles.contains_key(want) {
+                return Ok(Some(want.to_owned()));
+            }
+            return Err(format!("style {want:?} not found in document"));
+        }
+        for preferred in ["upright", "regular", "roman", "default"] {
+            if doc.styles.contains_key(preferred) {
+                return Ok(Some(preferred.to_owned()));
+            }
+        }
+        if let Some((k, _)) = doc
+            .styles
+            .iter()
+            .find(|(_, s)| s.style.italic_angle.abs() < 1e-6)
+        {
+            return Ok(Some(k.clone()));
+        }
+        return doc
+            .styles
+            .keys()
+            .next()
+            .cloned()
+            .map(Some)
+            .ok_or_else(|| "document has no styles".to_owned());
+    }
+    if let Some(want) = requested
+        && want != "default"
+    {
+        return Err(format!("style {want:?} not found in single-style document"));
+    }
+    Ok(None)
+}
+
 fn resolve_target_glyphs(
     doc: &Document,
+    style: Option<&str>,
     explicit: &[String],
     all: bool,
 ) -> Result<Vec<String>, String> {
-    let glyphs = primary_glyph_map(doc)?;
+    let glyphs = primary_glyph_map(doc, style)?;
     if !explicit.is_empty() {
         for name in explicit {
             if !glyphs.contains_key(name) {
@@ -576,13 +649,24 @@ fn resolve_target_glyphs(
     Ok(with_evidence)
 }
 
-fn primary_glyph_map(doc: &Document) -> Result<&BTreeMap<String, Glyph>, String> {
+fn primary_glyph_map<'a>(
+    doc: &'a Document,
+    style: Option<&str>,
+) -> Result<&'a BTreeMap<String, Glyph>, String> {
     if !doc.styles.is_empty() {
-        doc.styles
-            .values()
-            .next()
-            .map(|s| &s.glyphs)
-            .ok_or_else(|| "document has no styles".to_owned())
+        match style {
+            Some(key) => doc
+                .styles
+                .get(key)
+                .map(|s| &s.glyphs)
+                .ok_or_else(|| format!("style {key:?} not found")),
+            None => doc
+                .styles
+                .values()
+                .next()
+                .map(|s| &s.glyphs)
+                .ok_or_else(|| "document has no styles".to_owned()),
+        }
     } else {
         Ok(&doc.glyphs)
     }
@@ -609,7 +693,7 @@ fn find_specimen_line(
         .ok_or_else(|| format!("specimen sheet {sheet_id:?} has no line {line_id:?}"))
 }
 
-fn extract_vertical_guides(doc: &Document) -> VerticalGuides {
+fn extract_vertical_guides(doc: &Document, style: Option<&str>) -> VerticalGuides {
     let mut guides = VerticalGuides::default();
     if let Some(design) = &doc.design {
         let script = design
@@ -621,10 +705,14 @@ fn extract_vertical_guides(doc: &Document) -> VerticalGuides {
             guides.cap_height = sc.zones.get("cap_height").map(|z| z.y);
         }
     }
-    let style_info = doc
-        .style
-        .as_ref()
-        .or_else(|| doc.styles.values().next().map(|s| &s.style));
+    let style_info = if !doc.styles.is_empty() {
+        style
+            .and_then(|k| doc.styles.get(k))
+            .or_else(|| doc.styles.values().next())
+            .map(|s| &s.style)
+    } else {
+        doc.style.as_ref()
+    };
     if let Some(st) = style_info {
         guides.x_height = guides.x_height.or(st.x_height.map(f64::from));
         guides.cap_height = guides.cap_height.or(st.cap_height.map(f64::from));
@@ -1150,6 +1238,7 @@ mod tests {
         let (diff_report, diff_val) = proof_diff_document(
             &lilufo_path,
             &ProofDiffOptions {
+                style: None,
                 specimen_dir: None,
                 glyphs: vec![],
                 all: true,
@@ -1215,6 +1304,7 @@ mod tests {
         let (diff_report, _) = proof_diff_document(
             &lilufo_path,
             &ProofDiffOptions {
+                style: None,
                 specimen_dir: None,
                 glyphs: vec!["O".into()],
                 all: false,
@@ -1246,6 +1336,168 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("SHA-256 mismatch"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn audit_13_asset_security_forbids_traversal_file_uri_empty_sha_and_hash_oracle() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (lilufo_path, spec_path) = create_synthetic_specimen_project(tmp.path(), true);
+
+        // 1. file:// URI rejected.
+        let mut doc = load_path(&lilufo_path).unwrap();
+        doc.font.assets.get_mut("specimen_scan").unwrap().uri =
+            format!("file://{}", spec_path.display());
+        assert!(
+            crate::asset::resolve_specimen_image(&doc, &lilufo_path, None, "sheet_1").is_err(),
+            "file:// URI must be rejected"
+        );
+
+        // 2. Parent traversal `..` rejected.
+        doc.font.assets.get_mut("specimen_scan").unwrap().uri = "local://../../etc/passwd".into();
+        assert!(
+            crate::asset::resolve_specimen_image(&doc, &lilufo_path, None, "sheet_1").is_err(),
+            ".. path traversal must be rejected"
+        );
+
+        // 3. Empty sha256 rejected.
+        let mut doc_empty_sha = load_path(&lilufo_path).unwrap();
+        doc_empty_sha
+            .font
+            .assets
+            .get_mut("specimen_scan")
+            .unwrap()
+            .sha256 = String::new();
+        let err =
+            crate::asset::resolve_specimen_image(&doc_empty_sha, &lilufo_path, None, "sheet_1")
+                .unwrap_err();
+        assert!(err.contains("sha256"), "got: {err}");
+
+        // 4. Hash mismatch must NOT leak the actual file's SHA-256 (anti-oracle).
+        let actual_sha = crate::asset::sha256_hex(&fs::read(&spec_path).unwrap());
+        let mut doc_bad_sha = load_path(&lilufo_path).unwrap();
+        doc_bad_sha
+            .font
+            .assets
+            .get_mut("specimen_scan")
+            .unwrap()
+            .sha256 = "0000000000000000000000000000000000000000000000000000000000000000".into();
+        let mismatch_err =
+            crate::asset::resolve_specimen_image(&doc_bad_sha, &lilufo_path, None, "sheet_1")
+                .unwrap_err();
+        assert!(
+            mismatch_err.contains("SHA-256 mismatch"),
+            "got: {mismatch_err}"
+        );
+        assert!(
+            !mismatch_err.contains(&actual_sha),
+            "error must not leak actual file SHA-256: {mismatch_err}"
+        );
+    }
+
+    #[test]
+    fn audit_16_trace_multi_style_default_refuses_invalid_save_and_evidence_weight() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (lilufo_path, _) = create_synthetic_specimen_project(tmp.path(), true);
+
+        // Convert single-style project into multi-style with alphabetical "italic" + "upright".
+        let mut doc = load_path(&lilufo_path).unwrap();
+        let upright_style = doc.style.take().unwrap();
+        let upright_glyphs = std::mem::take(&mut doc.glyphs);
+        let mut italic_style = upright_style.clone();
+        italic_style.name = "Italic".into();
+        italic_style.italic_angle = -11.0;
+
+        // Put a higher-weight second evidence entry on "O" in upright to test deterministic weight selection.
+        let mut upright_glyphs_weighted = upright_glyphs.clone();
+        let ev0 = upright_glyphs_weighted["O"].evidence[0].clone();
+        let mut ev1 = ev0.clone();
+        ev1.weight = 2.5;
+        upright_glyphs_weighted
+            .get_mut("O")
+            .unwrap()
+            .evidence
+            .push(ev1);
+
+        doc.styles.insert(
+            "italic".into(),
+            lilufo::model::StyleDocument {
+                style: italic_style,
+                kerning: BTreeMap::new(),
+                glyphs: upright_glyphs,
+            },
+        );
+        doc.styles.insert(
+            "upright".into(),
+            lilufo::model::StyleDocument {
+                style: upright_style,
+                kerning: BTreeMap::new(),
+                glyphs: upright_glyphs_weighted,
+            },
+        );
+        let multi_path = tmp.path().join("sources").join("Multi.lilufo");
+        save_dir(&doc, &multi_path).unwrap();
+
+        // Omitting --style must target "upright" (NOT alphabetical "italic") and update evidence[1].
+        let (rep, val) = trace_document(
+            &multi_path,
+            &TraceRunOptions {
+                glyphs: vec!["O".into()],
+                ..Default::default()
+            },
+        )
+        .expect("trace default upright style");
+        assert!(val.ok);
+        assert_eq!(rep.traced_count, 1);
+
+        let reloaded = load_path(&multi_path).unwrap();
+        assert!(
+            !reloaded.styles["upright"].glyphs["O"]
+                .origin
+                .contours
+                .is_empty()
+        );
+        assert!(
+            reloaded.styles["italic"].glyphs["O"]
+                .origin
+                .contours
+                .is_empty(),
+            "italic style should remain untouched when default upright style is traced"
+        );
+        assert!(
+            reloaded.styles["upright"].glyphs["O"].evidence[1]
+                .measured_iou
+                .is_some(),
+            "higher-weight evidence[1] should be selected and updated"
+        );
+
+        // Corrupt vertical metrics so validation fails, and confirm trace_document refuses to overwrite disk!
+        let mut invalid_doc = load_path(&multi_path).unwrap();
+        invalid_doc
+            .styles
+            .get_mut("upright")
+            .unwrap()
+            .style
+            .vertical_metrics
+            .typo_ascender = -500; // invalid (< typo_descender)
+        let invalid_path = tmp.path().join("sources").join("Invalid.lilufo.json");
+        save_single_file(&invalid_doc, &invalid_path).unwrap();
+        let disk_before = fs::read_to_string(&invalid_path).unwrap();
+
+        let err = trace_document(
+            &invalid_path,
+            &TraceRunOptions {
+                style: Some("italic".into()),
+                glyphs: vec!["O".into()],
+                ..Default::default()
+            },
+        )
+        .expect_err("must refuse to save when validation fails");
+        assert!(err.contains("refusing to overwrite"), "got: {err}");
+        let disk_after = fs::read_to_string(&invalid_path).unwrap();
+        assert_eq!(
+            disk_before, disk_after,
+            "file on disk must not be modified when validation fails"
+        );
     }
 
     #[test]

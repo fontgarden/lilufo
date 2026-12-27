@@ -225,6 +225,9 @@ pub fn lilufo_to_babelfont(
     }
     export_glyphs.extend(extra_variant_glyphs);
 
+    // Guard against cyclic component graphs before building layers or handing off to `fontc`.
+    check_lilufo_component_cycles(&export_glyphs)?;
+
     let mut eval_doc = doc.clone();
     eval_doc.axes = active_axes.cloned();
     eval_doc.styles.clear();
@@ -368,8 +371,13 @@ pub fn lilufo_to_babelfont(
         font.axes = axes_doc
             .axes
             .iter()
-            .map(convert_axis)
+            .map(|ax| convert_axis(ax, doc.font.stat.as_ref()))
             .collect::<Result<Vec<_>, _>>()?;
+        if !axes_doc.avar2.is_empty() {
+            let mappings_json = build_avar2_mappings_json(axes_doc);
+            font.cross_axis_mappings = serde_json::from_value(mappings_json)
+                .map_err(|e| format!("failed to build avar2 cross_axis_mappings: {e}"))?;
+        }
     }
 
     apply_font_metadata(&mut font, doc, style_info)?;
@@ -378,9 +386,10 @@ pub fn lilufo_to_babelfont(
     let merged_kerning = merge_horizontal_kerning(kerning_map);
     apply_kern_groups(&mut font, &merged_kerning);
 
-    // Features (main_fea with inlined generated/includes + optional TTB vertical kerning).
+    // Features (main_fea with inlined generated/includes + optional TTB vertical kerning + rvrn variants).
     let vkrn_fea =
         render_vertical_kerning_fea(active_axes, kerning_map, &default_loc, &export_glyphs)?;
+    let rvrn_fea = render_variant_rvrn_fea(active_axes, glyphs);
     let mut fea_text = doc
         .features
         .as_ref()
@@ -395,6 +404,15 @@ pub fn lilufo_to_babelfont(
             fea_text.push('\n');
         }
         fea_text.push_str(&vkrn_fea);
+    }
+    if !rvrn_fea.is_empty() {
+        if !fea_text.contains("languagesystem") {
+            fea_text = format!("languagesystem DFLT dflt;\n{fea_text}");
+        }
+        if !fea_text.is_empty() && !fea_text.ends_with('\n') {
+            fea_text.push('\n');
+        }
+        fea_text.push_str(&rvrn_fea);
     }
     if !fea_text.is_empty() {
         font.features = babelfont::Features::from_fea(&fea_text);
@@ -494,6 +512,7 @@ pub fn lilufo_to_babelfont(
                     build_layer_from_contours(
                         exp_contours,
                         exp_rows,
+                        glyph.origin.v_origin,
                         &eval,
                         layer_id,
                         pm.label.clone(),
@@ -572,6 +591,19 @@ pub fn compile_babelfont_direct(mut font: babelfont::Font) -> Result<Vec<u8>, St
     if font.masters.is_empty() || font.glyphs.is_empty() {
         return Err("the font needs at least one master and one glyph".to_owned());
     }
+    check_babelfont_component_cycles(&font)?;
+    font.source = None;
+    font.features.include_paths.clear();
+
+    if !font.cross_axis_mappings.is_empty() {
+        let opts = CompilationOptions {
+            produce_varc_table: false,
+            ..CompilationOptions::default()
+        };
+        return BabelfontIrSource::compile(font, opts)
+            .map_err(|e| format!("fontc/avar2 compilation failed: {e}"));
+    }
+
     let features = std::mem::take(&mut font.features);
     let exported_names: Vec<String> = font
         .glyphs
@@ -583,8 +615,6 @@ pub fn compile_babelfont_direct(mut font: babelfont::Font) -> Result<Vec<u8>, St
         .apply(&mut font)
         .map_err(|e| format!("RetainGlyphs: {e}"))?;
     font.features = features;
-    font.source = None;
-    font.features.include_paths.clear();
 
     let source = BabelfontIrSource::new(font, CompilationOptions::default());
     fontc::generate_font(Box::new(source), fontc::Options::default())
@@ -594,8 +624,213 @@ pub fn compile_babelfont_direct(mut font: babelfont::Font) -> Result<Vec<u8>, St
 /// Compile a [`lilufo::Document`] directly to OpenType variable `.ttf` bytes in memory
 /// with zero temporary UFO files and zero subprocesses.
 pub fn compile_lilufo_direct(doc: &Document, style_name: Option<&str>) -> Result<Vec<u8>, String> {
+    let style_info = resolve_style_info(doc, style_name)?;
     let font = lilufo_to_babelfont(doc, style_name)?;
-    compile_babelfont_direct(font)
+    let mut bytes = compile_babelfont_direct(font)?;
+    patch_compiled_ttf_tables(&mut bytes, style_info)?;
+    Ok(bytes)
+}
+
+fn resolve_style_info<'a>(
+    doc: &'a Document,
+    style_name: Option<&str>,
+) -> Result<&'a StyleInfo, String> {
+    let entries = doc.style_entries();
+    match style_name {
+        Some(want) => entries
+            .into_iter()
+            .find(|(k, _, _, _)| *k == want)
+            .map(|(_, s, _, _)| s)
+            .ok_or_else(|| format!("style {want:?} not found")),
+        None => entries
+            .into_iter()
+            .next()
+            .map(|(_, s, _, _)| s)
+            .ok_or_else(|| "document defines no styles".to_owned()),
+    }
+}
+
+/// Pure safe-Rust OpenType SFNT post-compile table patcher restoring exact `post.italicAngle`
+/// (including fractional Fixed 16.16 precision), `post.isFixedPitch`, `OS/2.fsSelection`
+/// (`USE_TYPO_METRICS`, `WWS`, `OBLIQUE`, `ITALIC`/`REGULAR`), `OS/2.fsType`, and `head.macStyle`,
+/// with full SFNT table checksum and `head.checkSumAdjustment` recalculation.
+fn patch_compiled_ttf_tables(ttf: &mut [u8], style: &StyleInfo) -> Result<(), String> {
+    if ttf.len() < 12 {
+        return Err("compiled TTF shorter than SFNT offset table".to_owned());
+    }
+    let num_tables = u16::from_be_bytes([ttf[4], ttf[5]]) as usize;
+    let dir_end = 12 + num_tables * 16;
+    if ttf.len() < dir_end {
+        return Err("compiled TTF truncated in table directory".to_owned());
+    }
+
+    let mut table_records: BTreeMap<[u8; 4], (usize, usize, usize)> = BTreeMap::new();
+    for i in 0..num_tables {
+        let rec = 12 + i * 16;
+        let tag: [u8; 4] = [ttf[rec], ttf[rec + 1], ttf[rec + 2], ttf[rec + 3]];
+        let offset =
+            u32::from_be_bytes([ttf[rec + 8], ttf[rec + 9], ttf[rec + 10], ttf[rec + 11]]) as usize;
+        let length =
+            u32::from_be_bytes([ttf[rec + 12], ttf[rec + 13], ttf[rec + 14], ttf[rec + 15]])
+                as usize;
+        if offset.checked_add(length).is_none_or(|end| end > ttf.len()) {
+            return Err(format!("SFNT table {:?} out of bounds", tag));
+        }
+        table_records.insert(tag, (rec, offset, length));
+    }
+
+    let is_italic = style.italic_angle.abs() > 1e-6
+        || style.name.to_ascii_lowercase().contains("italic")
+        || style.name.to_ascii_lowercase().contains("oblique");
+
+    // 1. Patch `post` table: exact Fixed 16.16 `italicAngle` (offset 4..8) and `isFixedPitch` (offset 12..16).
+    if let Some(&(rec, offset, length)) = table_records.get(b"post")
+        && length >= 16
+    {
+        let fixed_angle = (style.italic_angle * 65536.0).round() as i32;
+        ttf[offset + 4..offset + 8].copy_from_slice(&fixed_angle.to_be_bytes());
+        let fixed_pitch: u32 = if style.is_fixed_pitch { 1 } else { 0 };
+        ttf[offset + 12..offset + 16].copy_from_slice(&fixed_pitch.to_be_bytes());
+        let csum = calc_sfnt_checksum(&ttf[offset..offset + length]);
+        ttf[rec + 4..rec + 8].copy_from_slice(&csum.to_be_bytes());
+    }
+
+    // 2. Patch `OS/2` table: `fsType` (offset 8..10) and `fsSelection` (offset 62..64).
+    if let Some(&(rec, offset, length)) = table_records.get(b"OS/2")
+        && length >= 64
+    {
+        if let Some(fs_type) = style.os2_fs_type {
+            ttf[offset + 8..offset + 10].copy_from_slice(&fs_type.to_be_bytes());
+        }
+        let mut fs_sel = u16::from_be_bytes([ttf[offset + 62], ttf[offset + 63]]);
+        for &bit in &style.os2_selection {
+            if bit < 16 {
+                fs_sel |= 1u16 << bit;
+            }
+        }
+        if style.vertical_metrics.use_typo_metrics || style.os2_selection.contains(&7) {
+            fs_sel |= 1u16 << 7; // USE_TYPO_METRICS
+        } else {
+            fs_sel &= !(1u16 << 7);
+        }
+        if is_italic {
+            fs_sel |= 1u16 << 0; // ITALIC
+            fs_sel &= !(1u16 << 6); // clear REGULAR
+        } else if (fs_sel & ((1u16 << 0) | (1u16 << 5))) == 0 {
+            fs_sel |= 1u16 << 6; // REGULAR
+        }
+        ttf[offset + 62..offset + 64].copy_from_slice(&fs_sel.to_be_bytes());
+        let csum = calc_sfnt_checksum(&ttf[offset..offset + length]);
+        ttf[rec + 4..rec + 8].copy_from_slice(&csum.to_be_bytes());
+    }
+
+    // 3. Patch `head` table: `macStyle` (offset 44..46) and recalculate `checkSumAdjustment` (offset 8..12).
+    if let Some(&(rec, offset, length)) = table_records.get(b"head")
+        && length >= 46
+    {
+        if is_italic {
+            let mut mac_style = u16::from_be_bytes([ttf[offset + 44], ttf[offset + 45]]);
+            mac_style |= 1u16 << 1; // ITALIC
+            ttf[offset + 44..offset + 46].copy_from_slice(&mac_style.to_be_bytes());
+        }
+        // Zero checkSumAdjustment before computing table & whole-font checksums.
+        ttf[offset + 8..offset + 12].copy_from_slice(&0u32.to_be_bytes());
+        let head_csum = calc_sfnt_checksum(&ttf[offset..offset + length]);
+        ttf[rec + 4..rec + 8].copy_from_slice(&head_csum.to_be_bytes());
+        let font_csum = calc_sfnt_checksum(ttf);
+        let adj = 0xB1B0_AFBA_u32.wrapping_sub(font_csum);
+        ttf[offset + 8..offset + 12].copy_from_slice(&adj.to_be_bytes());
+    }
+
+    Ok(())
+}
+
+fn calc_sfnt_checksum(bytes: &[u8]) -> u32 {
+    let mut sum = 0u32;
+    let (chunks, rem) = bytes.as_chunks::<4>();
+    for &c in chunks {
+        sum = sum.wrapping_add(u32::from_be_bytes(c));
+    }
+    if !rem.is_empty() {
+        let mut tail = [0u8; 4];
+        tail[..rem.len()].copy_from_slice(rem);
+        sum = sum.wrapping_add(u32::from_be_bytes(tail));
+    }
+    sum
+}
+
+const MAX_COMPONENT_DEPTH: usize = 32;
+
+fn check_lilufo_component_cycles(glyphs: &BTreeMap<String, Glyph>) -> Result<(), String> {
+    let mut adj: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (gname, glyph) in glyphs {
+        let entry = adj.entry(gname.as_str()).or_default();
+        for comp in &glyph.origin.components {
+            entry.insert(comp.base.as_str());
+        }
+        for sample in &glyph.samples {
+            for comp in sample.components.values() {
+                entry.insert(comp.base.as_str());
+            }
+        }
+    }
+    check_component_graph_cycles(&adj)
+}
+
+fn check_babelfont_component_cycles(font: &babelfont::Font) -> Result<(), String> {
+    let mut adj: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for glyph in font.glyphs.iter() {
+        let entry = adj.entry(glyph.name.as_str()).or_default();
+        for layer in &glyph.layers {
+            for shape in &layer.shapes {
+                if let babelfont::Shape::Component(comp) = shape {
+                    entry.insert(comp.reference.as_str());
+                }
+            }
+        }
+    }
+    check_component_graph_cycles(&adj)
+}
+
+fn check_component_graph_cycles(adj: &BTreeMap<&str, BTreeSet<&str>>) -> Result<(), String> {
+    let mut state: BTreeMap<&str, u8> = BTreeMap::new();
+    for &node in adj.keys() {
+        if state.get(node).copied().unwrap_or(0) == 0 {
+            dfs_check_cycle(node, adj, &mut state, 0)?;
+        }
+    }
+    Ok(())
+}
+
+fn dfs_check_cycle<'a>(
+    node: &'a str,
+    adj: &BTreeMap<&'a str, BTreeSet<&'a str>>,
+    state: &mut BTreeMap<&'a str, u8>,
+    depth: usize,
+) -> Result<(), String> {
+    if depth > MAX_COMPONENT_DEPTH {
+        return Err(format!(
+            "component nesting depth exceeded {MAX_COMPONENT_DEPTH} at glyph {node:?}"
+        ));
+    }
+    state.insert(node, 1);
+    if let Some(neighbors) = adj.get(node) {
+        for &next in neighbors {
+            match state.get(next).copied().unwrap_or(0) {
+                1 => {
+                    return Err(format!(
+                        "cyclic component reference detected: {node:?} -> {next:?}"
+                    ));
+                }
+                0 if adj.contains_key(next) => {
+                    dfs_check_cycle(next, adj, state, depth + 1)?;
+                }
+                _ => {}
+            }
+        }
+    }
+    state.insert(node, 2);
+    Ok(())
 }
 
 fn inline_feature_includes(
@@ -631,7 +866,10 @@ fn inline_feature_includes(
     out
 }
 
-fn convert_axis(ax: &Axis) -> Result<babelfont::Axis, String> {
+fn convert_axis(
+    ax: &Axis,
+    stat: Option<&lilufo::model::StatTable>,
+) -> Result<babelfont::Axis, String> {
     let tag_bytes: &[u8; 4] = ax
         .tag
         .as_bytes()
@@ -642,6 +880,23 @@ fn convert_axis(ax: &Axis) -> Result<babelfont::Axis, String> {
     bf_axis.default = Some(UserCoord::new(ax.default));
     bf_axis.max = Some(UserCoord::new(ax.max));
     bf_axis.hidden = ax.hidden;
+
+    let mut values: Vec<f64> = ax.values.clone();
+    if let Some(stat_table) = stat {
+        for av in &stat_table.axis_values {
+            if av.axis.as_deref() == Some(ax.tag.as_str())
+                && let Some(val) = av.value
+                && val.is_finite()
+                && !values.iter().any(|v| (*v - val).abs() < 1e-6)
+            {
+                values.push(val);
+            }
+        }
+    }
+    if !values.is_empty() {
+        values.sort_by(f64::total_cmp);
+        bf_axis.values = values.into_iter().map(UserCoord::new).collect();
+    }
 
     if !ax.map.is_empty() {
         let mut map: Vec<(f64, f64)> = ax.map.iter().map(|&[u, d]| (u, d)).collect();
@@ -657,6 +912,80 @@ fn convert_axis(ax: &Axis) -> Result<babelfont::Axis, String> {
         );
     }
     Ok(bf_axis)
+}
+
+fn build_avar2_mappings_json(axes_doc: &AxesDocument) -> serde_json::Value {
+    let mut items = Vec::with_capacity(axes_doc.avar2.len());
+    for (idx, rule) in axes_doc.avar2.iter().enumerate() {
+        let mut input_user = axes_doc.default_location();
+        for (tag, &[_, peak, _]) in &rule.when {
+            input_user.insert(tag.clone(), peak);
+        }
+        let output_user = axes_doc.apply_avar2(&input_user);
+        let mut input_map = serde_json::Map::new();
+        let mut output_map = serde_json::Map::new();
+        for ax in &axes_doc.axes {
+            let u_in = input_user.get(&ax.tag).copied().unwrap_or(ax.default);
+            let u_out = output_user.get(&ax.tag).copied().unwrap_or(ax.default);
+            input_map.insert(ax.tag.clone(), serde_json::json!(ax.user_to_design(u_in)));
+            output_map.insert(ax.tag.clone(), serde_json::json!(ax.user_to_design(u_out)));
+        }
+        items.push(serde_json::json!({
+            "description": format!("lilufo_avar2_{idx}"),
+            "input": input_map,
+            "output": output_map,
+            "active": true,
+        }));
+    }
+    serde_json::Value::Array(items)
+}
+
+fn render_variant_rvrn_fea(
+    axes: Option<&AxesDocument>,
+    glyphs: &BTreeMap<String, Glyph>,
+) -> String {
+    let Some(axes_doc) = axes else {
+        return String::new();
+    };
+    let mut out = String::new();
+    let mut cond_idx = 0usize;
+    for (gname, glyph) in glyphs {
+        for variant in &glyph.variants {
+            if variant.when.is_empty() {
+                continue;
+            }
+            let mut conds = Vec::new();
+            for (tag, &[min, max]) in &variant.when {
+                if let Some(ax) = axes_doc.axis(tag) {
+                    let lo = min.clamp(ax.min, ax.max);
+                    let hi = max.clamp(ax.min, ax.max);
+                    conds.push(format!("  {tag} {} {};", fmt_fea_num(lo), fmt_fea_num(hi)));
+                }
+            }
+            if conds.is_empty() {
+                continue;
+            }
+            let cname = format!("lilufo_var_{cond_idx}");
+            cond_idx += 1;
+            let alt_name = format!("{gname}.{}", variant.id);
+            out.push_str(&format!(
+                "conditionset {cname} {{\n{}\n}} {cname};\nvariation rvrn {cname} {{\n  sub {gname} by {alt_name};\n}} rvrn;\n",
+                conds.join("\n")
+            ));
+        }
+    }
+    out
+}
+
+fn fmt_fea_num(v: f64) -> String {
+    if (v - v.round()).abs() < 1e-6 {
+        format!("{}", v.round() as i64)
+    } else {
+        format!("{v:.4}")
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_owned()
+    }
 }
 
 fn user_to_design_location(
@@ -887,9 +1216,10 @@ fn apply_master_metrics(
         babelfont::MetricType::HheaLineGap,
         i32::from(vm.hhea_line_gap),
     );
+    // Babelfont stores ItalicAngle in clockwise Glyphs convention and negates it during fontir lowering.
     master.metrics.insert(
         babelfont::MetricType::ItalicAngle,
-        style.italic_angle.round() as i32,
+        (-style.italic_angle).round() as i32,
     );
 
     if let Some(cap) = interp_i16(style.cap_height, |m| m.cap_height) {
@@ -1018,6 +1348,7 @@ fn build_layer(
     build_layer_from_contours(
         &glyph.origin.contours,
         &eval.contour_rows,
+        glyph.origin.v_origin,
         eval,
         id,
         name,
@@ -1028,6 +1359,7 @@ fn build_layer(
 fn build_layer_from_contours(
     contours: &[Contour],
     contour_rows: &ContourRows,
+    v_origin: Option<f64>,
     eval: &EvaluatedGlyph,
     id: String,
     name: String,
@@ -1037,6 +1369,8 @@ fn build_layer_from_contours(
         id: Some(id),
         name: Some(name),
         master,
+        vertical_advance: eval.v_advance.map(|v| v as f32),
+        vertical_origin: v_origin.map(|v| v as f32),
         ..babelfont::Layer::new(eval.width as f32)
     };
 
@@ -1072,10 +1406,15 @@ fn build_layer_from_contours(
 fn convert_component(comp: &VarcComponent) -> babelfont::Component {
     let m = comp.to_affine();
     let affine = kurbo::Affine::new(m);
+    let location = comp
+        .location
+        .iter()
+        .map(|(k, &v)| (k.clone(), DesignCoord::new(v)))
+        .collect();
     babelfont::Component {
         reference: comp.base.as_str().into(),
         transform: affine.into(),
-        location: Default::default(),
+        location,
         format_specific: babelfont::FormatSpecific::default(),
     }
 }
@@ -2010,5 +2349,136 @@ mod tests {
                 "{label}: unexpected default bbox {bbox:?}"
             );
         }
+    }
+
+    #[test]
+    fn audit_14_cyclic_components_fail_cleanly_without_oom() {
+        let path = examples_dir().join("01-hoi-kinetic.lilufo.json");
+        let mut doc = lilufo::load_path(&path).expect("load example");
+        let mut a = doc.glyphs["o"].clone();
+        a.origin.components.push(VarcComponent {
+            id: "c0".into(),
+            base: "_cycle_b".into(),
+            translate: [0.0, 0.0],
+            rotate: 0.0,
+            scale: [1.0, 1.0],
+            skew: [0.0, 0.0],
+            center: [0.0, 0.0],
+            affine: None,
+            location: BTreeMap::new(),
+            glyf_flags: vec![],
+        });
+        let mut b = doc.glyphs["o"].clone();
+        b.origin.components.push(VarcComponent {
+            id: "c0".into(),
+            base: "_cycle_a".into(),
+            translate: [0.0, 0.0],
+            rotate: 0.0,
+            scale: [1.0, 1.0],
+            skew: [0.0, 0.0],
+            center: [0.0, 0.0],
+            affine: None,
+            location: BTreeMap::new(),
+            glyf_flags: vec![],
+        });
+        doc.glyphs.insert("_cycle_a".into(), a);
+        doc.glyphs.insert("_cycle_b".into(), b);
+
+        let err = compile_lilufo_direct(&doc, None)
+            .expect_err("cyclic components must fail cleanly without hanging/OOM");
+        assert!(err.contains("cyclic component"), "got: {err}");
+    }
+
+    #[test]
+    fn audit_15_italic_angle_use_typo_metrics_and_table_parity() {
+        // 1. Dormant Rescue example: verify both upright and italic styles.
+        let path = examples_dir().join("02-dormant-rescue.lilufo");
+        let mut doc = lilufo::load_path(&path).expect("load 02-dormant-rescue");
+
+        let upright_bytes = compile_lilufo_direct(&doc, Some("upright")).expect("compile upright");
+        let upright_font = assert_valid_variable_ttf(&upright_bytes, "dormant-upright");
+        assert!((upright_font.post().expect("post").italic_angle().to_f32() - 0.0).abs() < 1e-4);
+        let up_sel = upright_font.os2().expect("OS/2").fs_selection().bits();
+        assert_ne!(
+            up_sel & (1 << 7),
+            0,
+            "upright OS/2.fsSelection must set USE_TYPO_METRICS (bit 7), got 0x{up_sel:04x}"
+        );
+
+        let italic_bytes = compile_lilufo_direct(&doc, Some("italic")).expect("compile italic");
+        let italic_font = assert_valid_variable_ttf(&italic_bytes, "dormant-italic");
+        let italic_angle = italic_font.post().expect("post").italic_angle().to_f32();
+        assert!(
+            (italic_angle - (-11.0)).abs() < 1e-3,
+            "expected post.italicAngle = -11.0 (NOT backwards +11.0!), got {italic_angle}"
+        );
+        let it_sel = italic_font.os2().expect("OS/2").fs_selection().bits();
+        assert_ne!(
+            it_sel & (1 << 7),
+            0,
+            "italic OS/2.fsSelection must set USE_TYPO_METRICS (bit 7), got 0x{it_sel:04x}"
+        );
+        assert_ne!(
+            it_sel & (1 << 0),
+            0,
+            "italic OS/2.fsSelection must set ITALIC (bit 0), got 0x{it_sel:04x}"
+        );
+        assert_eq!(
+            it_sel & (1 << 6),
+            0,
+            "italic OS/2.fsSelection must clear REGULAR (bit 6), got 0x{it_sel:04x}"
+        );
+
+        // 2. Fractional italic angle (-11.5 deg) + use_typo_metrics: false + is_fixed_pitch.
+        let it_style = &mut doc.styles.get_mut("italic").unwrap().style;
+        it_style.italic_angle = -11.5;
+        it_style.vertical_metrics.use_typo_metrics = false;
+        it_style.os2_selection.clear();
+        it_style.is_fixed_pitch = true;
+        let frac_bytes = compile_lilufo_direct(&doc, Some("italic")).expect("compile frac italic");
+        let frac_font = assert_valid_variable_ttf(&frac_bytes, "dormant-frac-italic");
+        let frac_angle = frac_font.post().expect("post").italic_angle().to_f32();
+        assert!(
+            (frac_angle - (-11.5)).abs() < 1e-3,
+            "expected exact fractional post.italicAngle = -11.5, got {frac_angle}"
+        );
+        assert_eq!(frac_font.post().expect("post").is_fixed_pitch(), 1);
+        let frac_sel = frac_font.os2().expect("OS/2").fs_selection().bits();
+        assert_eq!(
+            frac_sel & (1 << 7),
+            0,
+            "use_typo_metrics=false must clear bit 7, got 0x{frac_sel:04x}"
+        );
+
+        // 3. Variants -> GSUB FeatureVariations (`rvrn`) + v_advance/v_origin + VarcComponent.location.
+        let mut var_doc =
+            lilufo::load_path(&examples_dir().join("01-hoi-kinetic.lilufo.json")).unwrap();
+        let alt_origin = var_doc.glyphs["o"].origin.clone();
+        var_doc.glyphs.get_mut("o").unwrap().origin.v_advance = Some(1000.0);
+        var_doc.glyphs.get_mut("o").unwrap().origin.v_origin = Some(880.0);
+        var_doc
+            .glyphs
+            .get_mut("o")
+            .unwrap()
+            .variants
+            .push(lilufo::model::Variant {
+                id: "alt_heavy".into(),
+                when: BTreeMap::from([("wght".into(), [650.0, 900.0])]),
+                origin: alt_origin,
+                samples: vec![],
+                trajectories: vec![],
+            });
+        let bf = lilufo_to_babelfont(&var_doc, None).expect("lilufo_to_babelfont");
+        let o_glyph = bf.glyphs.get("o").expect("glyph o");
+        assert_eq!(o_glyph.layers[0].vertical_advance, Some(1000.0));
+        assert_eq!(o_glyph.layers[0].vertical_origin, Some(880.0));
+
+        let var_bytes = compile_lilufo_direct(&var_doc, None).expect("compile rvrn variants");
+        let var_font = assert_valid_variable_ttf(&var_bytes, "rvrn-variants");
+        let gsub = var_font.gsub().expect("GSUB table from rvrn variants");
+        assert!(
+            gsub.feature_variations().is_some(),
+            "expected GSUB FeatureVariations table for glyph.variants"
+        );
     }
 }

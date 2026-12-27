@@ -1755,7 +1755,7 @@ fn write_sparse_master_ufo(
         let fname = unique_glif_filename(gname, &mut used_filenames);
         let mark_rgba = resolve_mark_color_rgba(glyph, active_axes, user_loc);
         let expanded_override = expanded_strokes.get(&(master_idx, gname.clone()));
-        let glif_xml = render_glif(gname, glyph, &eval, mark_rgba.as_deref(), expanded_override);
+        let glif_xml = render_glif(gname, glyph, &eval, mark_rgba.as_deref(), expanded_override)?;
         fs::write(glyphs_dir.join(&fname), glif_xml).map_err(|e| e.to_string())?;
         contents.insert(gname.clone(), fname);
     }
@@ -1908,7 +1908,7 @@ fn write_master_ufo(
         let fname = unique_glif_filename(gname, &mut used_filenames);
         let mark_rgba = resolve_mark_color_rgba(glyph, active_axes, user_loc);
         let expanded_override = expanded_strokes.get(&(master_idx, gname.clone()));
-        let glif_xml = render_glif(gname, glyph, &eval, mark_rgba.as_deref(), expanded_override);
+        let glif_xml = render_glif(gname, glyph, &eval, mark_rgba.as_deref(), expanded_override)?;
         fs::write(glyphs_dir.join(&fname), glif_xml).map_err(|e| e.to_string())?;
         contents.insert(gname.clone(), fname);
     }
@@ -3422,7 +3422,7 @@ fn render_glif(
     eval: &EvaluatedGlyph,
     mark_color_rgba: Option<&str>,
     expanded_override: Option<&(Vec<Contour>, ContourRows)>,
-) -> String {
+) -> Result<String, String> {
     let mut out = String::new();
     out.push_str("<?xml version='1.0' encoding='UTF-8'?>\n");
     out.push_str(&format!(
@@ -3470,7 +3470,7 @@ fn render_glif(
         if let Some((exp_contours, exp_rows)) = expanded_override {
             for contour in exp_contours {
                 if let Some(rows) = exp_rows.get(&contour.id) {
-                    render_glif_contour(&mut out, contour, rows);
+                    render_glif_contour(&mut out, contour, rows)?;
                 }
             }
         } else {
@@ -3483,7 +3483,7 @@ fn render_glif(
                     continue;
                 }
                 if let Some(rows) = eval.contour_rows.get(&contour.id) {
-                    render_glif_contour(&mut out, contour, rows);
+                    render_glif_contour(&mut out, contour, rows)?;
                 }
             }
         }
@@ -3497,7 +3497,7 @@ fn render_glif(
     }
 
     out.push_str("</glyph>\n");
-    out
+    Ok(out)
 }
 
 fn render_glif_component(out: &mut String, comp: &VarcComponent) {
@@ -3528,15 +3528,24 @@ fn render_glif_contour(
     out: &mut String,
     contour: &Contour,
     rows: &BTreeMap<String, Vec<[f64; 2]>>,
-) {
+) -> Result<(), String> {
     if contour.segments.is_empty() {
-        return;
+        return Ok(());
     }
     let close_type = match contour.segments.last() {
         Some(Segment::Close) => "line",
         Some(Segment::CloseCubic { .. }) => "curve",
         Some(Segment::CloseQuad { .. }) => "qcurve",
         _ => "move",
+    };
+
+    let get_row = |key: &str| -> Result<&[[f64; 2]], String> {
+        rows.get(key).map(Vec::as_slice).ok_or_else(|| {
+            format!(
+                "missing evaluated coordinates for contour {:?} segment {:?}",
+                contour.id, key
+            )
+        })
     };
 
     out.push_str(&format!(
@@ -3552,7 +3561,13 @@ fn render_glif_contour(
 
         match seg {
             Segment::Move { id, .. } => {
-                let p = rows[id][0];
+                let pts = get_row(id)?;
+                let p = *pts.first().ok_or_else(|| {
+                    format!(
+                        "expected at least 1 point for M segment {}.{}",
+                        contour.id, id
+                    )
+                })?;
                 let pt_id = format!("{}.{id}", contour.id);
                 out.push_str(&format!(
                     "      <point x=\"{}\" y=\"{}\" type=\"{close_type}\"{smooth} identifier=\"{}\"/>\n",
@@ -3562,7 +3577,13 @@ fn render_glif_contour(
                 ));
             }
             Segment::Line { id, .. } | Segment::Hyper { id, .. } => {
-                let p = rows[id][0];
+                let pts = get_row(id)?;
+                let p = *pts.first().ok_or_else(|| {
+                    format!(
+                        "expected at least 1 point for L/H segment {}.{}",
+                        contour.id, id
+                    )
+                })?;
                 let pt_id = format!("{}.{id}", contour.id);
                 out.push_str(&format!(
                     "      <point x=\"{}\" y=\"{}\" type=\"line\"{smooth} identifier=\"{}\"/>\n",
@@ -3572,7 +3593,15 @@ fn render_glif_contour(
                 ));
             }
             Segment::Cubic { id, .. } => {
-                let pts = &rows[id];
+                let pts = get_row(id)?;
+                if pts.len() < 3 {
+                    return Err(format!(
+                        "expected 3 points for cubic segment {}.{}, got {}",
+                        contour.id,
+                        id,
+                        pts.len()
+                    ));
+                }
                 let pt_id = format!("{}.{id}", contour.id);
                 out.push_str(&format!(
                     "      <point x=\"{}\" y=\"{}\"/>\n",
@@ -3592,16 +3621,21 @@ fn render_glif_contour(
                 ));
             }
             Segment::Quad { id, .. } => {
-                let pts = &rows[id];
+                let pts = get_row(id)?;
+                let (&end, ctrls) = pts.split_last().ok_or_else(|| {
+                    format!(
+                        "empty coordinate row for quad segment {}.{}",
+                        contour.id, id
+                    )
+                })?;
                 let pt_id = format!("{}.{id}", contour.id);
-                for c in &pts[..pts.len() - 1] {
+                for c in ctrls {
                     out.push_str(&format!(
                         "      <point x=\"{}\" y=\"{}\"/>\n",
                         fmt_num(c[0]),
                         fmt_num(c[1])
                     ));
                 }
-                let end = pts[pts.len() - 1];
                 out.push_str(&format!(
                     "      <point x=\"{}\" y=\"{}\" type=\"qcurve\"{smooth} identifier=\"{}\"/>\n",
                     fmt_num(end[0]),
@@ -3622,7 +3656,8 @@ fn render_glif_contour(
                 }
             }
             Segment::QuadRing { id, .. } => {
-                for c in &rows[id] {
+                let pts = get_row(id)?;
+                for c in pts {
                     out.push_str(&format!(
                         "      <point x=\"{}\" y=\"{}\"/>\n",
                         fmt_num(c[0]),
@@ -3633,6 +3668,7 @@ fn render_glif_contour(
         }
     }
     out.push_str("    </contour>\n");
+    Ok(())
 }
 
 fn fill_defaults(axes: Option<&AxesDocument>, loc: &CoordMap) -> CoordMap {

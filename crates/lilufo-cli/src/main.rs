@@ -360,6 +360,11 @@ fn run(cli: Cli) -> Result<(), String> {
             )?;
             if path.is_dir() {
                 save_dir(&doc, &path)?;
+            } else if path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("jsonl"))
+            {
+                save_jsonl(&doc, &path)?;
             } else {
                 save_single_file(&doc, &path)?;
             }
@@ -714,6 +719,15 @@ fn collect_files(
     for entry in fs::read_dir(cur).map_err(|e| e.to_string())? {
         let path = entry.map_err(|e| e.to_string())?.path();
         if path.is_dir() {
+            // Skip unmanaged binary/cache directories (`assets/`, `.cache/`) not emitted by `save_dir`.
+            if cur == root
+                && path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| matches!(n, "assets" | ".cache"))
+            {
+                continue;
+            }
             collect_files(root, &path, out)?;
         } else if path.is_file() {
             let rel = path

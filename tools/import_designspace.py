@@ -815,7 +815,7 @@ def import_designspace(
         "italic_angle": clean_num(getattr(info, "italicAngle", 0)),
         "vertical_metrics": {
             "locked": True,
-            "use_typo_metrics": (7 in os2_sel) if os2_sel else True,
+            "use_typo_metrics": 7 in os2_sel,
             "typo_ascender": typo_asc,
             "typo_descender": typo_desc,
             "typo_line_gap": typo_gap,
