@@ -807,13 +807,16 @@ pub fn evaluate_kerning(
     Ok(out)
 }
 
-/// Resolve a kerning value key: either a `@bookmark` alias or a canonical coordinate string
-/// such as `"wght=700,opsz=8"` (spec §11.1).
+/// Resolve a kerning value key: either a `@bookmark` alias (including built-in `"@default"` / `""`)
+/// or a canonical coordinate string such as `"wght=700,opsz=8"` (spec §11.1).
 fn resolve_kerning_location_key(
     key: &str,
     axes: Option<&AxesDocument>,
 ) -> Result<CoordMap, String> {
     let trimmed = key.trim();
+    if trimmed.is_empty() {
+        return Ok(axes.map(AxesDocument::default_location).unwrap_or_default());
+    }
     if trimmed.contains('=') {
         let mut out = CoordMap::new();
         for part in trimmed.split(',').filter(|s| !s.trim().is_empty()) {

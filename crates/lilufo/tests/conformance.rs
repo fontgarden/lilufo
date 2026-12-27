@@ -169,6 +169,7 @@ fn conformance_golden_shard_routing_matches_spec_6_2() {
                 width: 500.0,
                 lsb_expr: None,
                 rsb_expr: None,
+                width_expr: None,
                 v_advance: None,
                 v_origin: None,
                 tsb_expr: None,

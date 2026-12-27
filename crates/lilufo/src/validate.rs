@@ -223,6 +223,11 @@ pub fn validate(doc: &Document) -> ValidationReport {
                 &mut report,
             );
         }
+        crate::metrics_expr::validate_style_metric_expressions(
+            style_name,
+            glyphs,
+            &mut report.diagnostics,
+        );
     }
 
     report.ok = !report

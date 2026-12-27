@@ -18,13 +18,43 @@ pub enum LocationSpec {
     Coords(CoordMap),
 }
 
+impl Default for LocationSpec {
+    fn default() -> Self {
+        Self::Coords(CoordMap::new())
+    }
+}
+
 impl LocationSpec {
+    /// Returns `true` when this location is an empty coordinate map (static font default).
+    pub fn is_empty(&self) -> bool {
+        matches!(self, Self::Coords(coords) if coords.is_empty())
+    }
+
     /// Resolve this location spec to explicit coordinates using an optional `AxesDocument`.
+    ///
+    /// Built-in `"@default"` (and empty string `""`) resolves to:
+    /// - `axes.bookmarks["default"]` if explicitly defined in `axes`,
+    /// - otherwise `axes.default_location()` when `axes` is `Some`,
+    /// - otherwise an empty `CoordMap` when `axes` is `None` (static single-master font).
     pub fn resolve(&self, axes: Option<&AxesDocument>) -> Result<CoordMap, String> {
         match self {
             Self::Coords(coords) => Ok(coords.clone()),
             Self::Bookmark(name) => {
-                let key = name.strip_prefix('@').unwrap_or(name);
+                let trimmed = name.trim();
+                if trimmed.is_empty() {
+                    return Ok(axes.map(AxesDocument::default_location).unwrap_or_default());
+                }
+                let key = trimmed.strip_prefix('@').unwrap_or(trimmed);
+                if key == "default" {
+                    return Ok(match axes {
+                        Some(axes) => axes
+                            .bookmarks
+                            .get("default")
+                            .map(|b| b.at.clone())
+                            .unwrap_or_else(|| axes.default_location()),
+                        None => CoordMap::new(),
+                    });
+                }
                 let Some(axes) = axes else {
                     return Err(format!(
                         "bookmark {name:?} referenced without an axes document"

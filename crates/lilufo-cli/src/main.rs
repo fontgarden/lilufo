@@ -12,8 +12,8 @@ use lilufo::{
     ApplyOptions, ShapingCaptureRequest, VerifyOptions, apply_ops,
     capture_production_baseline_with_shaping, document_json_schema, evaluate_glyph,
     export_designspace_with_mode, load_path, ops_json_schema, parse_codepoint, save_dir,
-    save_jsonl, save_single_file, stamp_hashes, to_canonical_json, validate,
-    verify_binary_against_baseline,
+    save_jsonl, save_single_file, stamp_hashes, sync_document_metric_expressions,
+    to_canonical_json, validate, verify_binary_against_baseline,
 };
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -183,6 +183,12 @@ enum Command {
         /// Optional variation coordinates (`wght=700,wdth=75`) at which to capture shaping samples (repeatable).
         #[arg(long)]
         shape_at: Vec<String>,
+    },
+    /// Evaluate `lsb_expr`, `rsb_expr`, and `width_expr` in topological order and update glyph metrics.
+    SyncMetrics {
+        path: PathBuf,
+        #[arg(long)]
+        style: Option<String>,
     },
     /// Emit JSON Schemas (`lilufo-document.schema.json` and `lilufo-ops.schema.json`).
     Schema {
@@ -632,6 +638,26 @@ fn run(cli: Cli) -> Result<(), String> {
                 out.display(),
                 pb.cmap.len(),
                 pb.shaping.len(),
+            );
+            Ok(())
+        }
+        Command::SyncMetrics { path, style } => {
+            let mut doc = load_path(&path)?;
+            let report = sync_document_metric_expressions(&mut doc, style.as_deref())?;
+            if path.is_dir() {
+                save_dir(&doc, &path)?;
+            } else if path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("jsonl"))
+            {
+                save_jsonl(&doc, &path)?;
+            } else {
+                save_single_file(&doc, &path)?;
+            }
+            println!(
+                "synced {} metric expression(s); updated {} glyph(s)",
+                report.evaluated_fields,
+                report.updated_glyphs.len()
             );
             Ok(())
         }

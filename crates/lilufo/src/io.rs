@@ -529,36 +529,160 @@ pub fn save_dir(doc: &Document, dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Save a `Document` as a sorted single-file streaming `.lilufo.jsonl`.
-pub fn save_jsonl(doc: &Document, path: &Path) -> Result<(), String> {
+/// Serialize a `Document` into metadata-first canonical `.lilufo.jsonl` lines.
+pub fn to_jsonl_string(doc: &Document) -> Result<String, String> {
     let entries = collect_stream_entries(doc)?;
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    }
     let mut out = String::new();
     for entry in entries {
         let line = serde_json::to_string(&entry).map_err(|e| e.to_string())?;
         out.push_str(&line);
         out.push('\n');
     }
+    Ok(out)
+}
+
+/// Save a `Document` as a metadata-first canonical streaming `.lilufo.jsonl`.
+pub fn save_jsonl(doc: &Document, path: &Path) -> Result<(), String> {
+    let out = to_jsonl_string(doc)?;
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
     fs::write(path, out).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Load a streaming `.lilufo.jsonl` bundle from text into a `Document`.
+///
+/// Supports both whole-shard records (`glyphs/<shard>.json`) and progressive per-glyph SSE
+/// upsert/delete fragment records (`glyphs/<shard>.json#<glyph_name>` or
+/// `styles/<style>/glyphs/<shard>.json#<glyph_name>` where `"data": null` deletes the glyph).
+pub fn load_jsonl_str(text: &str) -> Result<Document, String> {
+    load_jsonl_str_with_label(text, "<stream>")
 }
 
 /// Load a streaming `.lilufo.jsonl` bundle into a `Document`.
 pub fn load_jsonl(path: &Path) -> Result<Document, String> {
     let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut entries = BTreeMap::new();
+    load_jsonl_str_with_label(&text, &path.display().to_string())
+}
+
+fn load_jsonl_str_with_label(text: &str, label: &str) -> Result<Document, String> {
+    let mut entries: BTreeMap<String, Value> = BTreeMap::new();
     for (idx, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
             continue;
         }
-        let rec: StreamRecord = serde_json::from_str(line)
-            .map_err(|e| format!("{}:{}: {e}", path.display(), idx + 1))?;
-        entries.insert(rec.path, rec.data);
+        let rec: StreamRecord =
+            serde_json::from_str(line).map_err(|e| format!("{label}:{}: {e}", idx + 1))?;
+        if let Some((shard_path, glyph_name)) = rec.path.split_once('#') {
+            if !is_glyph_shard_path(shard_path) || glyph_name.is_empty() || glyph_name.contains('#')
+            {
+                return Err(format!(
+                    "{label}:{}: invalid glyph stream fragment path {:?}",
+                    idx + 1,
+                    rec.path
+                ));
+            }
+            let shard_val = entries.entry(shard_path.to_owned()).or_insert_with(|| {
+                serde_json::json!({
+                    "format_shard": "glyphs",
+                    "glyphs": {},
+                })
+            });
+            let glyphs_map = shard_val
+                .as_object_mut()
+                .and_then(|obj| obj.get_mut("glyphs"))
+                .and_then(Value::as_object_mut)
+                .ok_or_else(|| {
+                    format!(
+                        "{label}:{}: target shard {:?} does not contain a glyphs object",
+                        idx + 1,
+                        shard_path
+                    )
+                })?;
+            if rec.data.is_null() {
+                glyphs_map.remove(glyph_name);
+            } else {
+                if !rec.data.is_object() {
+                    return Err(format!(
+                        "{label}:{}: glyph fragment {:?} data must be a glyph object or null",
+                        idx + 1,
+                        rec.path
+                    ));
+                }
+                glyphs_map.insert(glyph_name.to_owned(), rec.data);
+            }
+        } else {
+            entries.insert(rec.path, rec.data);
+        }
     }
     from_stream_entries(&entries)
+}
+
+fn is_style_section(path: &str, section: &str) -> bool {
+    if path.starts_with(section) {
+        return true;
+    }
+    if let Some(rest) = path.strip_prefix("styles/")
+        && let Some((style_name, tail)) = rest.split_once('/')
+    {
+        return !style_name.is_empty() && tail.starts_with(section);
+    }
+    false
+}
+
+fn is_glyph_shard_path(path: &str) -> bool {
+    let tail = if let Some(rest) = path.strip_prefix("styles/") {
+        let Some((style_name, tail)) = rest.split_once('/') else {
+            return false;
+        };
+        if style_name.is_empty() {
+            return false;
+        }
+        tail
+    } else {
+        path
+    };
+    let Some(shard_file) = tail.strip_prefix("glyphs/") else {
+        return false;
+    };
+    let Some(stem) = shard_file.strip_suffix(".json") else {
+        return false;
+    };
+    !stem.is_empty() && !stem.contains('/')
+}
+
+fn stream_path_sort_key(path: &str) -> (u8, &str) {
+    let priority = if path == "font.json" {
+        0
+    } else if path == "axes.json" {
+        1
+    } else if path == "design.json" {
+        2
+    } else if path == "DESIGN.md" {
+        3
+    } else if path == "specimens.json" {
+        4
+    } else if path == "color.json" {
+        5
+    } else if path == "style.json" || (path.starts_with("styles/") && path.ends_with("/style.json"))
+    {
+        6
+    } else if is_style_section(path, "glyphs/") {
+        7
+    } else if is_style_section(path, "kerning/") {
+        8
+    } else if path.starts_with("features/") {
+        9
+    } else if is_style_section(path, "proposals/") {
+        10
+    } else if path.starts_with("proofs/") {
+        11
+    } else {
+        12
+    };
+    (priority, path)
 }
 
 fn collect_stream_entries(doc: &Document) -> Result<Vec<StreamRecord>, String> {
@@ -724,10 +848,12 @@ fn collect_stream_entries(doc: &Document) -> Result<Vec<StreamRecord>, String> {
         push_style(&mut map, "", style, &doc.kerning, &doc.glyphs)?;
     }
 
-    Ok(map
+    let mut records: Vec<StreamRecord> = map
         .into_iter()
         .map(|(path, data)| StreamRecord { path, data })
-        .collect())
+        .collect();
+    records.sort_by(|a, b| stream_path_sort_key(&a.path).cmp(&stream_path_sort_key(&b.path)));
+    Ok(records)
 }
 
 fn from_stream_entries(entries: &BTreeMap<String, Value>) -> Result<Document, String> {

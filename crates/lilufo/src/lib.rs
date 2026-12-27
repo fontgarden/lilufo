@@ -10,6 +10,7 @@ pub mod canonical;
 pub mod evaluate;
 pub mod export_ufo;
 pub mod io;
+pub mod metrics_expr;
 pub mod model;
 pub mod ops_apply;
 pub mod stroke;
@@ -26,8 +27,14 @@ pub use export_ufo::{
     export_designspace_with_mode,
 };
 pub use io::{
-    infer_script_from_cp, infer_script_from_glyph_name, load_dir, load_jsonl, load_path,
-    load_single_file, save_dir, save_jsonl, save_single_file, shard_for_glyph, stamp_hashes,
+    infer_script_from_cp, infer_script_from_glyph_name, load_dir, load_jsonl, load_jsonl_str,
+    load_path, load_single_file, save_dir, save_jsonl, save_single_file, shard_for_glyph,
+    stamp_hashes, to_jsonl_string,
+};
+pub use metrics_expr::{
+    MetricExpr, MetricField, MetricRef, MetricRefSide, MetricSyncReport, glyph_x_bounds,
+    parse_metric_expr, sync_document_metric_expressions, sync_metric_expressions,
+    validate_style_metric_expressions,
 };
 pub use model::{Document, EditBatch, EditOp};
 pub use ops_apply::{ApplyOptions, apply_ops};
@@ -92,6 +99,7 @@ mod tests {
             width: 576.0,
             lsb_expr: None,
             rsb_expr: None,
+            width_expr: None,
             v_advance: None,
             v_origin: None,
             tsb_expr: None,
@@ -2409,6 +2417,7 @@ mod tests {
                     width: 640.0,
                     lsb_expr: None,
                     rsb_expr: None,
+                    width_expr: None,
                     v_advance: None,
                     v_origin: None,
                     tsb_expr: None,

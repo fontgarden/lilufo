@@ -204,6 +204,7 @@ fn cli_trace_and_proof_diff_json_roundtrip() {
                     width: 600.0,
                     lsb_expr: None,
                     rsb_expr: None,
+                    width_expr: None,
                     v_advance: None,
                     v_origin: None,
                     tsb_expr: None,

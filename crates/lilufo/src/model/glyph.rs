@@ -811,6 +811,7 @@ fn default_one() -> f64 {
 /// Authoritative base geometry and topology of a glyph (`origin`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct OriginSample {
+    #[serde(default, skip_serializing_if = "LocationSpec::is_empty")]
     pub at: LocationSpec,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
@@ -819,6 +820,8 @@ pub struct OriginSample {
     pub lsb_expr: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rsb_expr: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width_expr: Option<String>,
     /// Optional vertical CJKV advance (`vmtx`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub v_advance: Option<f64>,
